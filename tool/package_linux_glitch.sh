@@ -28,6 +28,16 @@ for version in 16 15 14; do
   test "${avif##*/}" = "libavif.so.$version" || ln -s "${avif##*/}" "$app/usr/lib/libavif.so.$version"
 done
 sed -e 's|^Exec=.*|Exec=mangayomi-glitch|' -e 's|^Name=.*|Name=Mangayomi Glitch|' linux/mangayomi.desktop > "$app/mangayomi.desktop"
+# GTK 3 resolves its input-method modules from a distro-specific path
+# (/usr/lib/<tuple>/gtk-3.0/3.0.0/immodules). That path doesn't exist on other
+# distros, so the bundled GTK silently falls back to GtkIMContextSimple and
+# IME input (fcitx5/ibus; e.g. Korean/CJK) is impossible. Bundle Ubuntu's
+# im-wayland.so and let AppRun point GTK_IM_MODULE_FILE at it.
+immodule=$(find /usr/lib -path '*/gtk-3.0/3.0.0/immodules/im-wayland.so' 2>/dev/null | head -n 1 || true)
+if [ -n "$immodule" ]; then
+  mkdir -p "$app/usr/lib/gtk-3.0/3.0.0/immodules"
+  cp -L "$immodule" "$app/usr/lib/gtk-3.0/3.0.0/immodules/im-wayland.so"
+fi
 cat > "$app/AppRun" <<'EOF'
 #!/bin/sh
 SELF=$(readlink -f "$0")
@@ -38,6 +48,19 @@ for fallback in "${HERE}"/usr/fallback/*; do
   /sbin/ldconfig -p 2> /dev/null | grep -q "${fallback##*/}" || LD_LIBRARY_PATH="${LD_LIBRARY_PATH}:${fallback}"
 done
 export LD_LIBRARY_PATH
+IMMODULES="${HERE}/usr/lib/gtk-3.0/3.0.0/immodules"
+if [ -f "${IMMODULES}/im-wayland.so" ]; then
+  IMMODULES_CACHE="${XDG_RUNTIME_DIR:-/tmp}/mangayomi-immodules.cache"
+  printf '%s\n%s\n' \
+    "\"${IMMODULES}/im-wayland.so\"" \
+    "\"wayland\" \"Wayland\" \"gtk30\" \"/usr/share/locale\" \"\"" \
+    > "${IMMODULES_CACHE}"
+  export GTK_IM_MODULE_FILE="${IMMODULES_CACHE}"
+  if [ -n "${WAYLAND_DISPLAY:-}" ] && [ -z "${GTK_IM_MODULE:-}" ]; then
+    GTK_IM_MODULE=wayland
+    export GTK_IM_MODULE
+  fi
+fi
 exec "${HERE}/usr/bin/mangayomi-glitch" "$@"
 EOF
 chmod +x "$app/AppRun"
