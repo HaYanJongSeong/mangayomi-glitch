@@ -48,7 +48,9 @@ class _MigrationScreenScreenState extends ConsumerState<MigrationScreen> {
   late final List<Source> sourceList =
       ref.read(onlyIncludePinnedSourceStateProvider)
       ? sourceRepository.getPinnedByItemType(widget.manga.itemType)
-      : sourceRepository.getAddedByItemType(widget.manga.itemType);
+      : sourceRepository.getAddedAndActiveByItemType(
+          widget.manga.itemType,
+        ); // GLITCH
   // A few sources search at a time, as in the global search: searching all of
   // them at once flooded the isolate pool and froze slower devices.
   final _fetchGate = FetchGate(3);
@@ -385,7 +387,9 @@ class _MigrationMangaGlobalImageCardState
                 ? l10n.migrate_confirm
                 : l10n.track_library_add_confirm,
             content: switch (preview) {
-              AsyncData(value: MihonDetailGlitch(chapterAccessStatus: final status?)) => // GLITCH
+              AsyncData(
+                value: MihonDetailGlitch(chapterAccessStatus: final status?),
+              ) => // GLITCH
                 Text(chapterAccessLabelGlitch(ctx, status)!),
               AsyncData(value: final preview) => _chapterList(ctx, preview),
               AsyncError(:final error) => ErrorState(
@@ -406,7 +410,10 @@ class _MigrationMangaGlobalImageCardState
               ShioriButton(
                 label: widget.trackSearch == null ? l10n.migrate : l10n.add,
                 onPressed: switch (preview) {
-                  AsyncData(value: MihonDetailGlitch(chapterAccessStatus: _?)) => null, // GLITCH
+                  AsyncData(
+                    value: MihonDetailGlitch(chapterAccessStatus: _?),
+                  ) =>
+                    null, // GLITCH
                   AsyncData(value: final preview) => () async {
                     if (widget.trackSearch == null) {
                       await _migrateManga(preview);

@@ -6,6 +6,7 @@ import 'package:mangayomi/main.dart' as app;
 import 'package:mangayomi/models/chapter.dart';
 import 'package:mangayomi/models/history.dart';
 import 'package:mangayomi/models/manga.dart';
+import 'package:mangayomi/models/source.dart'; // GLITCH
 
 typedef HistoryDataGlitch = ({
   List<History> entries,
@@ -27,7 +28,31 @@ final historyDataGlitchProvider = FutureProvider.autoDispose
             ),
           )
           .findAll();
-      return resolveHistoryDataGlitch(db, entries);
+      final resolved = await resolveHistoryDataGlitch(db, entries);
+      // GLITCH: entries of sources switched off disappear from history too.
+      final sourceIds = resolved.mangas.values
+          .map((m) => m.sourceId)
+          .whereType<int>()
+          .toSet()
+          .toList();
+      if (sourceIds.isEmpty) return resolved;
+      final sources = await db.sources.getAll(sourceIds);
+      final offSourceIds = {
+        for (final source in sources)
+          if (source != null && source.isActive == false) source.id!,
+      };
+      if (offSourceIds.isEmpty) return resolved;
+      return (
+        entries: resolved.entries
+            .where(
+              (entry) => !offSourceIds.contains(
+                resolved.mangas[entry.mangaId]?.sourceId,
+              ),
+            )
+            .toList(),
+        chapters: resolved.chapters,
+        mangas: resolved.mangas,
+      );
     });
 
 Future<HistoryDataGlitch> resolveHistoryDataGlitch(
@@ -59,6 +84,7 @@ final _historyRevisionGlitchProvider = StreamProvider.autoDispose<int>(
   (ref) => collectionRevisionsGlitch(ref, [
     app.isar.historys.watchLazy(),
     app.isar.mangas.watchLazy(),
+    app.isar.sources.watchLazy(), // GLITCH
   ]),
 );
 

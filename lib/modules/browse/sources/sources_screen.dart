@@ -1,10 +1,14 @@
+import 'package:mangayomi/glitch/modules/browse/sources/source_layout_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/providers/browse_layout_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/repositories/source_size_glitch.dart'; // GLITCH
+import 'package:mangayomi/glitch/utils/locale_glitch.dart'; // GLITCH
+import 'package:mangayomi/glitch/utils/source_category_glitch.dart'; // GLITCH
+import 'package:mangayomi/glitch/utils/toast_glitch.dart'; // GLITCH
 import 'package:material_ui/material_ui.dart';
 import 'package:shiori/shiori.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:mangayomi/modules/browse/browse_screen.dart';
-import 'package:mangayomi/modules/widgets/custom_sliver_grouped_list_view.dart';
 import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/models/source.dart';
 import 'package:mangayomi/repositories/source_repository.dart';
@@ -13,15 +17,27 @@ import 'package:mangayomi/modules/more/settings/browse/providers/browse_state_pr
 import 'package:mangayomi/modules/widgets/error_state.dart';
 // GLITCH
 import 'package:mangayomi/providers/l10n_providers.dart';
-import 'package:mangayomi/utils/language.dart';
 import 'package:mangayomi/utils/platform_utils.dart';
 
 final getSourcesStreamProvider = StreamProvider.family<List<Source>, ItemType>((
   ref,
   itemType,
 ) {
-  return repairSourcesGlitch(() => sourceRepository.watchAddedAndActiveByItemType(itemType)); // GLITCH
+  return repairSourcesGlitch(
+    () => sourceRepository.watchAddedAndActiveByItemType(itemType),
+  ); // GLITCH
 });
+
+/// Every added source of [itemType] with code, including the ones switched off:
+/// used for the category counts and the header checkbox state.
+final getAddedSourcesStreamProvider =
+    StreamProvider.family<List<Source>, ItemType>((ref, itemType) {
+      return repairSourcesGlitch(
+        () => sourceRepository
+            .watchWithCodeByItemType(itemType)
+            .map((list) => list.where((s) => s.isAdded == true).toList()),
+      ); // GLITCH
+    });
 
 class SourcesScreen extends ConsumerStatefulWidget {
   final Function(int) tabIndex;
@@ -41,8 +57,9 @@ class SourcesScreen extends ConsumerStatefulWidget {
 class _SourcesScreenState extends ConsumerState<SourcesScreen> {
   final controller = ScrollController();
 
-  // Stable focus nodes per source id (source / Latest / Pin buttons) so d-pad
-  // focus follows a source when pinning moves it to another group.
+  // Stable focus nodes per source id (checkbox / source / Latest / Pin) so
+  // d-pad focus follows a source when its category or order changes.
+  final Map<int, FocusNode> _activeNodes = {};
   final Map<int, FocusNode> _srcNodes = {};
   final Map<int, FocusNode> _latestNodes = {};
   final Map<int, FocusNode> _pinNodes = {};
@@ -50,29 +67,66 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
   FocusNode _node(Map<int, FocusNode> m, int? id) =>
       m.putIfAbsent(id ?? -1, () => FocusNode());
 
-  /// One source entry: the TV 3-button row on Android TV, else the classic tile.
-  ///
-  /// [shareNodes] keys the row's focus nodes by source id so d-pad focus follows
-  /// a source when pinning moves it between the pinned and language groups
-  /// (mutually exclusive, so never contested). Last used is a *second* row for a
-  /// source already in one of those groups; a FocusNode attaches to one widget
-  /// at a time, so it gets its own nodes to stay focusable.
-  Widget _row(Source source, {bool shareNodes = true}) {
+  Future<void> _setActive(List<Source> sources, bool active) async {
+    try {
+      await setSourcesActiveGlitch(sources, active);
+    } catch (_) {
+      if (mounted) toastSaveFailedGlitch(context);
+    }
+  }
+
+  /// One source entry: the TV row on Android TV, else the classic tile. Both
+  /// carry a checkbox that switches isActive off right in the DB.
+  Widget _row(Source source) {
+    void toggle(bool active) => _setActive([source], active);
     if (isTv) {
       return TvSourceRow(
         source: source,
         itemType: widget.itemType,
-        sourceNode: shareNodes ? _node(_srcNodes, source.id) : null,
-        latestNode: shareNodes ? _node(_latestNodes, source.id) : null,
-        pinNode: shareNodes ? _node(_pinNodes, source.id) : null,
+        activeNode: _node(_activeNodes, source.id),
+        sourceNode: _node(_srcNodes, source.id),
+        latestNode: _node(_latestNodes, source.id),
+        pinNode: _node(_pinNodes, source.id),
+        onActiveChanged: toggle,
       );
     }
-    return SourceListTile(source: source, itemType: widget.itemType);
+    return SourceListTile(
+      source: source,
+      itemType: widget.itemType,
+      onActiveChanged: toggle,
+    );
+  }
+
+  List<Source> _ordered(
+    List<Source> sources,
+    List orderGlitch,
+    bool hideRecent,
+  ) {
+    if (orderGlitch.isNotEmpty) {
+      return orderedBrowseSourcesGlitch(sources, orderGlitch);
+    }
+    final ranked = sources.indexed.toList()
+      ..sort((a, b) {
+        final pinA = a.$2.isPinned == true ? 0 : 1;
+        final pinB = b.$2.isPinned == true ? 0 : 1;
+        if (pinA != pinB) return pinA.compareTo(pinB);
+        if (!hideRecent) {
+          final recentA = a.$2.lastUsed == true ? 0 : 1;
+          final recentB = b.$2.lastUsed == true ? 0 : 1;
+          if (recentA != recentB) return recentA.compareTo(recentB);
+        }
+        final nameA = (a.$2.name ?? '').toLowerCase();
+        final nameB = (b.$2.name ?? '').toLowerCase();
+        final byName = nameA.compareTo(nameB);
+        return byName != 0 ? byName : a.$1.compareTo(b.$1);
+      });
+    return [for (final entry in ranked) entry.$2];
   }
 
   @override
   void dispose() {
     for (final n in [
+      ..._activeNodes.values,
       ..._srcNodes.values,
       ..._latestNodes.values,
       ..._pinNodes.values,
@@ -81,6 +135,65 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
     }
     controller.dispose();
     super.dispose();
+  }
+
+  Widget _categoryHeader(
+    SourceCategoryGlitch category,
+    List<Source> allInCategory,
+  ) {
+    final allActive =
+        allInCategory.isNotEmpty &&
+        allInCategory.every((s) => s.isActive == true);
+    return Padding(
+      padding: const EdgeInsets.only(top: ShioriSpace.s4),
+      child: SourceCategoryHeaderGlitch(
+        category: category,
+        sources: allInCategory,
+        onToggle: () => _setActive(allInCategory, !allActive),
+      ),
+    );
+  }
+
+  Widget _localSourceTile() => SourceListTile(
+    source: Source(name: "local", lang: "", itemType: widget.itemType),
+    itemType: widget.itemType,
+  );
+
+  Widget _emptyState({required bool hasAddedSources}) {
+    final ko = context.koGlitch;
+    final l10n = l10nLocalizations(context)!;
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        // GLITCH
+        ShioriEmptyState(
+          icon: Symbols.extension_rounded,
+          title: hasAddedSources
+              ? (ko ? '모든 소스가 꺼져 있습니다' : 'All sources are turned off')
+              : context.l10n.no_sources_installed,
+          compact: true,
+          actionLabel: hasAddedSources
+              ? (ko ? '소스 관리' : 'Manage sources')
+              : context.l10n.show_extensions,
+          onAction: () {
+            if (hasAddedSources) {
+              context.push('/sourceFilter', extra: widget.itemType);
+              return;
+            }
+            final extensionIndex = widget.tabs.indexWhere(
+              (t) =>
+                  t.type == widget.itemType &&
+                  t.kind == BrowseTabKind.extensions,
+            );
+            if (extensionIndex != -1) {
+              widget.tabIndex(extensionIndex);
+            }
+          },
+        ),
+        ShioriSectionHeader(title: l10n.other, overline: true),
+        _localSourceTile(),
+      ],
+    );
   }
 
   @override
@@ -98,51 +211,53 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
       child: sourcesStream.when(
         data: (snapshotData) {
           final showNSFW = ref.watch(showNSFWStateProvider);
-          List<Source> sources = snapshotData
+          final catalog =
+              ref.watch(sourceCategoryCatalogGlitchProvider).asData?.value ??
+              SourceCategoryCatalogGlitch.cached;
+          final sources = snapshotData
               .where((e) => showNSFW || !(e.isNsfw ?? false))
               .toList();
+          final added =
+              (ref
+                          .watch(getAddedSourcesStreamProvider(widget.itemType))
+                          .asData
+                          ?.value ??
+                      snapshotData)
+                  .where((e) => e.isAdded == true)
+                  .toList();
           if (sources.isEmpty) {
-            return Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                // GLITCH
-                ShioriEmptyState(
-                  icon: Symbols.extension_rounded,
-                  title: context.l10n.no_sources_installed,
-                  compact: true,
-                  actionLabel: context.l10n.show_extensions,
-                  onAction: () {
-                    final extensionIndex = widget.tabs.indexWhere(
-                      (t) =>
-                          t.type == widget.itemType &&
-                          t.kind == BrowseTabKind.extensions,
-                    );
-                    if (extensionIndex != -1) {
-                      widget.tabIndex(extensionIndex);
-                    }
-                  },
-                ),
-                ShioriSectionHeader(title: l10n.other, overline: true),
-                SourceListTile(
-                  source: Source(
-                    name: "local",
-                    lang: "",
-                    itemType: widget.itemType,
-                  ),
-                  itemType: widget.itemType,
-                ),
-              ],
-            );
+            return _emptyState(hasAddedSources: added.isNotEmpty);
           }
-          final layoutGlitch = ref.watch(browseLayoutProviderGlitch).value ?? defaultBrowseLayoutGlitch; // GLITCH
-          final orderGlitch = layoutGlitch[widget.itemType.name] as List; // GLITCH
-          final lastUsedEntries = sources.where((e) => e.lastUsed!).toList();
-          if (orderGlitch.isNotEmpty || layoutGlitch['hideRecent'] == true) lastUsedEntries.clear(); // GLITCH
-          final isPinnedEntries = sources.where((e) => e.isPinned!).toList();
-          final allEntriesWithoutIspinned = sources
-              .where((element) => !element.isPinned!)
+          final layoutGlitch =
+              ref.watch(browseLayoutProviderGlitch).value ??
+              defaultBrowseLayoutGlitch; // GLITCH
+          final orderGlitch =
+              (layoutGlitch[widget.itemType.name] as List?) ??
+              const []; // GLITCH
+          final hideRecent = layoutGlitch['hideRecent'] == true; // GLITCH
+
+          final visibleByCategory = <SourceCategoryGlitch, List<Source>>{};
+          for (final source in sources) {
+            final category = classifySourceGlitch(source, catalog);
+            (visibleByCategory[category] ??= []).add(source);
+          }
+          final allByCategory = <SourceCategoryGlitch, List<Source>>{};
+          for (final source in added) {
+            final category = classifySourceGlitch(source, catalog);
+            (allByCategory[category] ??= []).add(source);
+          }
+          final categories = SourceCategoryGlitch.values
+              .where((c) => (visibleByCategory[c]?.isNotEmpty ?? false))
               .toList();
-          final orderedGlitch = orderGlitch.isEmpty ? sources : orderedBrowseSourcesGlitch(sources, orderGlitch); // GLITCH
+          final orderedByCategory = <SourceCategoryGlitch, List<Source>>{
+            for (final category in categories)
+              category: _ordered(
+                visibleByCategory[category]!,
+                orderGlitch,
+                hideRecent,
+              ),
+          };
+
           return Scrollbar(
             interactive: true,
             controller: controller,
@@ -151,69 +266,24 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
             child: CustomScrollView(
               controller: controller,
               slivers: [
-                // GLITCH
-                CustomSliverGroupedListView<Source, String>(
-                  elements: lastUsedEntries,
-                  groupBy: (element) => "",
-                  groupSeparatorBuilder: (String groupByValue) =>
-                      ShioriSectionHeader(
-                        title: l10n.last_used,
-                        overline: true,
-                      ),
-                  itemBuilder: (context, Source element) {
-                    return _row(element, shareNodes: false);
-                  },
-                  groupComparator: (group1, group2) => group1.compareTo(group2),
-                  itemComparator: (item1, item2) =>
-                      item1.name!.compareTo(item2.name!),
-                  order: GroupedListOrder.ASC,
-                ),
-                if (orderGlitch.isNotEmpty) // GLITCH
-                  SliverList.builder( // GLITCH
-                    itemCount: sources.length,
-                    itemBuilder: (context, index) => _row(orderedGlitch[index]),
-                  )
-                else ...[ // GLITCH
-                CustomSliverGroupedListView<Source, String>(
-                  elements: isPinnedEntries,
-                  groupBy: (element) => "",
-                  groupSeparatorBuilder: (String groupByValue) =>
-                      ShioriSectionHeader(title: l10n.pinned, overline: true),
-                  itemBuilder: (context, Source element) {
-                    return _row(element);
-                  },
-                  groupComparator: (group1, group2) => group1.compareTo(group2),
-                  itemComparator: (item1, item2) =>
-                      item1.name!.compareTo(item2.name!),
-                  order: GroupedListOrder.ASC,
-                ),
-                CustomSliverGroupedListView<Source, String>(
-                  elements: allEntriesWithoutIspinned,
-                  groupBy: (element) =>
-                      languageName(context, element.lang!.toLowerCase()),
-                  groupSeparatorBuilder: (String groupByValue) =>
-                      ShioriSectionHeader(title: groupByValue, overline: true),
-                  itemBuilder: (context, Source element) {
-                    return _row(element);
-                  },
-                  groupComparator: (group1, group2) => group1.compareTo(group2),
-                  itemComparator: (item1, item2) =>
-                      item1.name!.compareTo(item2.name!),
-                  order: GroupedListOrder.ASC,
-                ),
-                ], // GLITCH
+                for (final category in categories) ...[
+                  SliverToBoxAdapter(
+                    child: _categoryHeader(
+                      category,
+                      allByCategory[category] ?? visibleByCategory[category]!,
+                    ),
+                  ),
+                  SliverList.builder(
+                    itemCount: orderedByCategory[category]!.length,
+                    itemBuilder: (context, index) =>
+                        _row(orderedByCategory[category]![index]),
+                  ),
+                ],
                 SliverToBoxAdapter(
                   child: Column(
                     children: [
                       ShioriSectionHeader(title: l10n.other, overline: true),
-                      SourceListTile(
-                        source: Source(
-                          name: "local",
-                          lang: "",
-                          itemType: widget.itemType,
-                        ),
-                        itemType: widget.itemType,
-                      ),
+                      _localSourceTile(),
                     ],
                   ),
                 ),

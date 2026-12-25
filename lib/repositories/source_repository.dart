@@ -51,6 +51,25 @@ class SourceRepository {
       .itemTypeEqualTo(itemType)
       .findAllSync();
 
+  /// Installed extensions of [itemType] that are currently turned on.
+  List<Source> getInstalledAndActiveByItemType(ItemType itemType) => isar
+      .sources
+      .filter()
+      .isAddedEqualTo(true)
+      .and()
+      .isActiveEqualTo(true)
+      .and()
+      .itemTypeEqualTo(itemType)
+      .findAllSync();
+
+  /// Added extensions of [itemType] that are currently turned on.
+  List<Source> getAddedAndActiveByItemType(ItemType itemType) => isar.sources
+      .where()
+      .itemTypeIsAddedEqualTo(itemType, true)
+      .filter()
+      .isActiveEqualTo(true)
+      .findAllSync();
+
   // Use composite index (itemType, isAdded) via where() for an index scan,
   // then narrow to isActive=true with a secondary filter on the small result set.
   Stream<List<Source>> watchAddedAndActiveByItemType(ItemType itemType) => isar
@@ -67,6 +86,14 @@ class SourceRepository {
       .sourceCodeIsNotEmpty()
       .and()
       .itemTypeEqualTo(itemType)
+      .watch(fireImmediately: true);
+
+  /// Every extension row with code, across all item types (source management).
+  Stream<List<Source>> watchAllWithCodeGlitch() => isar.sources
+      .filter()
+      .sourceCodeIsNotEmpty()
+      .and()
+      .isAddedEqualTo(true)
       .watch(fireImmediately: true);
 
   bool isNotEmptyActiveByItemTypeLangName(
@@ -131,6 +158,10 @@ class SourceRepository {
   List<Source> getPinnedByItemType(ItemType itemType) => isar.sources
       .filter()
       .isPinnedEqualTo(true)
+      .and()
+      .isAddedEqualTo(true)
+      .and()
+      .isActiveEqualTo(true)
       .and()
       .itemTypeEqualTo(itemType)
       .findAllSync();

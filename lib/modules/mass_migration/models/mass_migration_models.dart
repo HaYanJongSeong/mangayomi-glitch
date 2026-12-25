@@ -147,7 +147,7 @@ List<Source> buildMassMigrationDestinationSources({
   required bool showNSFW,
 }) {
   final sources = sourceRepository
-      .getInstalledByItemType(sourceGroup.itemType)
+      .getInstalledAndActiveByItemType(sourceGroup.itemType) // GLITCH
       .where(
         (source) =>
             source.sourceCode != null &&

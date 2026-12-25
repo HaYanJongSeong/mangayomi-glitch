@@ -1,6 +1,7 @@
 import 'package:mangayomi/glitch/modules/library/widgets/custom_cover_image_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/services/isolate_service_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/modules/widgets/cover_image_glitch.dart'; // GLITCH
+
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
@@ -56,7 +57,7 @@ class _GlobalSearchScreenState extends ConsumerState<GlobalSearchScreen> {
   /// installed, none pinned, or all of them hidden as NSFW. They need
   /// different things done about them.
   late final List<Source> _installedSources = sourceRepository
-      .getAddedByItemType(widget.itemType);
+      .getAddedAndActiveByItemType(widget.itemType); // GLITCH
 
   late final List<Source> sourceList = () {
     final sources = ref.read(onlyIncludePinnedSourceStateProvider)
@@ -320,7 +321,11 @@ class _SourceSearchScreenState extends ConsumerState<SourceSearchScreen> {
       // page, without inventing a heavier request just for this screen.
       pages = widget.query.trim().isEmpty
           ? await ref.read(
-              getPopularProvider(source: widget.source, page: 1, cancellation: _requestCancellationGlitch).future, // GLITCH
+              getPopularProvider(
+                source: widget.source,
+                page: 1,
+                cancellation: _requestCancellationGlitch,
+              ).future, // GLITCH
             )
           : await ref.read(
               searchProvider(
@@ -604,14 +609,17 @@ class _MangaGlobalImageCardState extends ConsumerState<MangaGlobalImageCard>
                             builder: (context) {
                               if (hasData && matched.customCoverImage != null) {
                                 return Image(
-                                  image: glitchCustomCoverProvider(matched), // GLITCH
+                                  image: glitchCustomCoverProvider(
+                                    matched,
+                                  ), // GLITCH
                                 );
                               }
                               return ClipRRect(
                                 borderRadius: BorderRadius.circular(
                                   ShioriShape.cover,
                                 ),
-                                child: cachedCoverImageGlitch( // GLITCH
+                                child: cachedCoverImageGlitch(
+                                  // GLITCH
                                   headers: ref.watch(
                                     headersProvider(
                                       source: widget.source.name!,

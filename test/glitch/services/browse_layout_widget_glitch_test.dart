@@ -9,6 +9,7 @@ import 'package:isar_community/isar.dart';
 import 'package:mangayomi/glitch/modules/browse/sources/source_layout_glitch.dart';
 import 'package:mangayomi/glitch/modules/browse/sources/widgets/source_latest_glitch.dart';
 import 'package:mangayomi/glitch/providers/browse_layout_glitch.dart';
+import 'package:mangayomi/glitch/utils/source_category_glitch.dart';
 import 'package:mangayomi/l10n/generated/app_localizations.dart';
 import 'package:mangayomi/main.dart' as app;
 import 'package:mangayomi/models/manga.dart';
@@ -35,6 +36,7 @@ void main() {
     directory = Directory.systemTemp.createTempSync('browse-layout-ui-');
     db = await StorageProvider().initDB(directory.path);
     app.isar = db;
+    await SourceCategoryCatalogGlitch.load(jsonText: '[]');
     db.writeTxnSync(
       () => db.sources.putAllSync([
         Source(
@@ -67,6 +69,9 @@ void main() {
   });
   tearDown(() async {
     container.dispose();
+    // Isar watch streams cancel asynchronously; let them close before the
+    // database so tearDown does not block on the open watchers.
+    await Future<void>.delayed(const Duration(milliseconds: 50));
     await db.close(deleteFromDisk: true);
     directory.deleteSync(recursive: true);
   });
@@ -91,11 +96,12 @@ void main() {
         ),
       ),
     );
-    for (var i = 0; i < 100 && find.text('Alpha').evaluate().isEmpty; i++) {
+    for (var i = 0; i < 100; i++) {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 20)),
       );
       await tester.pump(const Duration(milliseconds: 50));
+      if (i >= 11 && find.text('Alpha').evaluate().isNotEmpty) break;
     }
     expect(find.text('Popular'), findsWidgets);
     expect(find.text('Latest'), findsNothing);
@@ -110,7 +116,7 @@ void main() {
   });
 
   testWidgets(
-    'recent switch, integrated visibility, drag order and reset work',
+    'category checkboxes toggle isActive, recent switch, drag order and reset',
     (tester) async {
       Future<void> settle([bool Function()? ready]) async {
         for (var i = 0; i < 500; i++) {
@@ -153,10 +159,21 @@ void main() {
           ),
         ),
       );
-      await settle(() => find.text('Beta').evaluate().length == 2);
-      expect(find.text('Beta'), findsNWidgets(2));
-      await tester.tap(recentSwitch);
       await settle(() => find.text('Beta').evaluate().length == 1);
+      // The category header and both checkboxes are on the Sources screen.
+      expect(
+        find.byKey(const ValueKey('source-category-manga')),
+        findsOneWidget,
+      );
+      expect(find.byType(Checkbox), findsNWidgets(3)); // header + 2 rows
+      await tester.tap(recentSwitch);
+      await settle(
+        () =>
+            container
+                .read(browseLayoutProviderGlitch)
+                .requireValue['hideRecent'] ==
+            true,
+      );
       expect(find.text('Beta'), findsOneWidget);
       navigator.currentState!.push(
         MaterialPageRoute<void>(
@@ -167,13 +184,20 @@ void main() {
       await settle(
         () => find.byType(ReorderableDragStartListener).evaluate().length == 2,
       );
-      expect(tester.widget<SwitchListTile>(recentSwitch).value, isTrue);
+      // Management screen: category header + source rows, all checked.
       expect(
-        tester.getTopLeft(find.byType(BrowseRecentTileGlitch)).dy,
-        lessThan(
-          tester.getTopLeft(find.text('Source visibility and order')).dy,
-        ),
+        find.byKey(const ValueKey('source-category-manga')),
+        findsOneWidget,
       );
+      expect(
+        tester
+            .widget<CheckboxListTile>(
+              find.byKey(const ValueKey('source-category-manga')),
+            )
+            .value,
+        isTrue,
+      );
+      expect(tester.widget<SwitchListTile>(recentSwitch).value, isTrue);
       await tester.tap(recentSwitch);
       await settle(
         () =>
@@ -214,25 +238,6 @@ void main() {
       await tester.pump();
       await settle(() => find.text('Beta').evaluate().length == 1);
       expect(tester.widget<SwitchListTile>(recentSwitch).value, isFalse);
-      expect(find.text('LAST USED'), findsNothing);
-      await tester.tap(recentSwitch);
-      await settle(
-        () =>
-            container
-                .read(browseLayoutProviderGlitch)
-                .requireValue['hideRecent'] ==
-            true,
-      );
-      expect(find.text('Beta'), findsOneWidget);
-      await tester.tap(recentSwitch);
-      await settle(
-        () =>
-            container
-                .read(browseLayoutProviderGlitch)
-                .requireValue['hideRecent'] ==
-            false,
-      );
-      expect(find.text('Beta'), findsOneWidget);
       navigator.currentState!.push(
         MaterialPageRoute<void>(
           builder: (_) => const SourcesFilterScreen(itemType: ItemType.manga),
@@ -243,8 +248,17 @@ void main() {
         () => find.byType(ReorderableDragStartListener).evaluate().length == 2,
       );
       await tester.tap(find.widgetWithText(CheckboxListTile, 'Beta'));
-      await settle(() => db.sources.getSync(2)!.isAdded == false);
-      expect(db.sources.getSync(2)!.isAdded, false);
+      await settle(() => db.sources.getSync(2)!.isActive == false);
+      expect(db.sources.getSync(2)!.isActive, false);
+      // Category header is now partially selected (tri-state dash).
+      expect(
+        tester
+            .widget<CheckboxListTile>(
+              find.byKey(const ValueKey('source-category-manga')),
+            )
+            .value,
+        isNull,
+      );
       await tester.tap(find.text('Reset order'));
       await settle(
         () =>
@@ -257,12 +271,49 @@ void main() {
         isEmpty,
       );
       await tester.tap(find.widgetWithText(CheckboxListTile, 'Beta'));
-      await settle(() => db.sources.getSync(2)!.isAdded == true);
+      await settle(() => db.sources.getSync(2)!.isActive == true);
       navigator.currentState!.pop();
       await tester.pump();
-      await settle(() => find.text('Beta').evaluate().length == 2);
-      expect(tester.widget<SwitchListTile>(recentSwitch).value, isFalse);
-      await tester.tap(recentSwitch);
+      await settle(() => find.text('Beta').evaluate().length == 1);
+      // Header checkbox switches the whole category off and back on.
+      await tester.tap(find.byKey(const ValueKey('source-category-manga')));
+      await settle(
+        () =>
+            db.sources.getSync(1)!.isActive == false &&
+            db.sources.getSync(2)!.isActive == false,
+      );
+      await settle(
+        () => find.text('All sources are turned off').evaluate().isNotEmpty,
+      );
+      expect(find.text('All sources are turned off'), findsOneWidget);
+      navigator.currentState!.push(
+        MaterialPageRoute<void>(
+          builder: (_) => const SourcesFilterScreen(itemType: ItemType.manga),
+        ),
+      );
+      await tester.pump();
+      await settle(
+        () => find
+            .widgetWithText(CheckboxListTile, 'Alpha')
+            .evaluate()
+            .isNotEmpty,
+      );
+      expect(
+        tester
+            .widget<CheckboxListTile>(
+              find.byKey(const ValueKey('source-category-manga')),
+            )
+            .value,
+        isFalse,
+      );
+      await tester.tap(find.byKey(const ValueKey('source-category-manga')));
+      await settle(
+        () =>
+            db.sources.getSync(1)!.isActive == true &&
+            db.sources.getSync(2)!.isActive == true,
+      );
+      navigator.currentState!.pop();
+      await tester.pump();
       await settle(() => find.text('Beta').evaluate().length == 1);
       await tester.pumpWidget(const SizedBox());
       await settle();

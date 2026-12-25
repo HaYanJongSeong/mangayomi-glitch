@@ -1,4 +1,5 @@
 import '../../../../glitch/modules/browse/sources/widgets/source_latest_glitch.dart'; // GLITCH
+
 import 'package:mangayomi/glitch/modules/widgets/cover_image_glitch.dart'; // GLITCH
 import 'package:material_ui/material_ui.dart';
 import 'package:shiori/shiori.dart';
@@ -17,12 +18,16 @@ class SourceListTile extends StatelessWidget {
   final ItemType itemType;
   final Source source;
 
+  /// GLITCH: when set, the row shows a checkbox that turns this source on/off.
+  final ValueChanged<bool>? onActiveChanged;
+
   bool get isLocal => source.name == "local" && source.lang == "";
 
   const SourceListTile({
     super.key,
     required this.source,
     required this.itemType,
+    this.onActiveChanged,
   });
 
   @override
@@ -33,9 +38,23 @@ class SourceListTile extends StatelessWidget {
           if (!isLocal) {
             sourceRepository.markLastUsed(itemType, source.id);
           }
-          context.push('/mangaHome', extra: (source, swapPopularLatestGlitch(context))); // GLITCH
+          context.push(
+            '/mangaHome',
+            extra: (source, swapPopularLatestGlitch(context)),
+          ); // GLITCH
         },
-        leading: SourceIcon(iconUrl: source.iconUrl),
+        leading: onActiveChanged == null
+            ? SourceIcon(iconUrl: source.iconUrl)
+            : Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Checkbox(
+                    value: source.isActive == true,
+                    onChanged: (value) => onActiveChanged!(value ?? false),
+                  ),
+                  SourceIcon(iconUrl: source.iconUrl),
+                ],
+              ),
         subtitle: SourceMeta(source: source),
         title: Text(
           !isLocal
@@ -84,17 +103,23 @@ class SourceListTile extends StatelessWidget {
 class TvSourceRow extends StatelessWidget {
   final Source source;
   final ItemType itemType;
+  final FocusNode? activeNode;
   final FocusNode? sourceNode;
   final FocusNode? latestNode;
   final FocusNode? pinNode;
+
+  /// GLITCH: when set, a focusable checkbox button is placed before the source.
+  final ValueChanged<bool>? onActiveChanged;
 
   const TvSourceRow({
     super.key,
     required this.source,
     required this.itemType,
+    this.activeNode,
     this.sourceNode,
     this.latestNode,
     this.pinNode,
+    this.onActiveChanged,
   });
 
   bool get isLocal => source.name == "local" && source.lang == "";
@@ -103,7 +128,10 @@ class TvSourceRow extends StatelessWidget {
     if (!isLocal) {
       sourceRepository.markLastUsed(itemType, source.id);
     }
-    context.push('/mangaHome', extra: (source, swapPopularLatestGlitch(context))); // GLITCH
+    context.push(
+      '/mangaHome',
+      extra: (source, swapPopularLatestGlitch(context)),
+    ); // GLITCH
   }
 
   @override
@@ -111,6 +139,22 @@ class TvSourceRow extends StatelessWidget {
     return Consumer(
       builder: (context, ref, child) => TvListRow(
         children: [
+          if (onActiveChanged != null) ...[
+            TvRowButton(
+              focusNode: activeNode,
+              onTap: () => onActiveChanged!(source.isActive != true),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: ShioriSpace.s4,
+                  vertical: ShioriSpace.s12,
+                ),
+                child: Checkbox(
+                  value: source.isActive == true,
+                  onChanged: (value) => onActiveChanged!(value ?? false),
+                ),
+              ),
+            ),
+          ],
           Expanded(
             child: TvRowButton(
               focusNode: sourceNode,
@@ -149,7 +193,8 @@ class TvSourceRow extends StatelessWidget {
           const SizedBox(width: ShioriSpace.s8),
           TvRowButton(
             focusNode: latestNode,
-            onTap: () => openSourceLatestGlitch(context, source, itemType), // GLITCH
+            onTap: () =>
+                openSourceLatestGlitch(context, source, itemType), // GLITCH
             child: Padding(
               padding: const EdgeInsets.symmetric(
                 horizontal: ShioriSpace.s12,
@@ -212,7 +257,8 @@ class SourceIcon extends StatelessWidget {
       ),
       child: url.isEmpty
           ? placeholder
-          : cachedCoverImageGlitch( // GLITCH
+          : cachedCoverImageGlitch(
+              // GLITCH
               imageUrl: url,
               fit: BoxFit.contain,
               width: size,

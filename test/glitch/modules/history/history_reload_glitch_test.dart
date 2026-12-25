@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:isar_community/isar.dart';
 import 'package:mangayomi/l10n/generated/app_localizations.dart';
 import 'package:mangayomi/l10n/l10n_delegates.dart';
+import 'package:mangayomi/eval/model/source_preference.dart';
 import 'package:mangayomi/main.dart';
 import 'package:mangayomi/models/chapter.dart';
 import 'package:mangayomi/models/download.dart';
@@ -32,6 +33,8 @@ void main() {
         HistorySchema,
         SettingsSchema,
         SourceSchema,
+        SourcePreferenceSchema,
+        SourcePreferenceStringValueSchema,
         DownloadSchema,
       ],
       directory: directory.path,
@@ -117,6 +120,97 @@ void main() {
       expect(find.byType(ShioriSkeletonRow), findsNothing);
     }
     expect(find.textContaining('Chapter 2'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('history hides entries whose source is switched off', (
+    tester,
+  ) async {
+    isar.writeTxnSync(() {
+      isar.sources.putAllSync([
+        Source(
+          id: 5,
+          name: 'Off source',
+          lang: 'en',
+          sourceCode: 'x',
+          isAdded: true,
+          isActive: false,
+        ),
+        Source(
+          id: 6,
+          name: 'On source',
+          lang: 'en',
+          sourceCode: 'x',
+          isAdded: true,
+          isActive: true,
+        ),
+      ]);
+    });
+    void seed(int mangaId, int sourceId, int chapterId, String mangaName) {
+      isar.writeTxnSync(() {
+        isar.mangas.putSync(
+          Manga(
+            id: mangaId,
+            source: 's',
+            author: '',
+            artist: '',
+            genre: [],
+            imageUrl: '',
+            lang: 'en',
+            link: '/m$mangaId',
+            name: mangaName,
+            status: Status.ongoing,
+            description: '',
+            sourceId: sourceId,
+          ),
+        );
+        final manga = isar.mangas.getSync(mangaId)!;
+        final chapter = Chapter(
+          id: chapterId,
+          mangaId: mangaId,
+          name: 'Chapter $chapterId',
+        )..manga.value = manga;
+        isar.chapters.putSync(chapter);
+        chapter.manga.saveSync();
+        final history = History(
+          mangaId: mangaId,
+          chapterId: chapterId,
+          date: '${chapterId * 1000}',
+          itemType: ItemType.manga,
+        )..chapter.value = chapter;
+        isar.historys.putSync(history);
+        history.chapter.saveSync();
+      });
+    }
+
+    seed(2, 5, 11, 'FromOff');
+    seed(3, 6, 12, 'FromOn');
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: buildShioriTheme(
+            brightness: Brightness.light,
+            colors: FlexColor.schemesList[2].light,
+            tintSurfaces: false,
+            blendLevel: 10,
+            density: ShioriDensity.phone,
+          ),
+          localizationsDelegates: appLocalizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const Scaffold(
+            body: HistoryTab(itemType: ItemType.manga, query: ''),
+          ),
+        ),
+      ),
+    );
+    for (var i = 0; i < 30; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(find.textContaining('FromOn'), findsOneWidget);
+    expect(find.textContaining('FromOff'), findsNothing);
     await tester.pumpWidget(const SizedBox());
   });
 }

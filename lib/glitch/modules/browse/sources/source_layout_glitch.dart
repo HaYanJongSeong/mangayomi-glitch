@@ -1,8 +1,9 @@
 import 'package:mangayomi/glitch/utils/locale_glitch.dart';
+import 'package:mangayomi/glitch/utils/source_category_glitch.dart';
+import 'package:mangayomi/glitch/utils/toast_glitch.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mangayomi/glitch/providers/browse_layout_glitch.dart';
-import 'package:mangayomi/glitch/utils/toast_glitch.dart';
 import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/models/source.dart';
 import 'package:mangayomi/modules/browse/sources/widgets/source_list_tile.dart';
@@ -10,6 +11,97 @@ import 'package:mangayomi/repositories/source_repository.dart';
 import 'package:mangayomi/utils/language.dart';
 import 'package:shiori/shiori.dart';
 import 'package:mangayomi/utils/platform_utils.dart';
+
+/// Writes [active] to every [sources] row in one Isar transaction. The
+/// Sources screen and the source-management screen share this so a toggle
+/// lands in the DB immediately and every watcher sees it.
+Future<void> setSourcesActiveGlitch(List<Source> sources, bool active) {
+  final now = DateTime.now().millisecondsSinceEpoch;
+  final changed = <Source>[];
+  for (final source in sources) {
+    if (source.isActive == active) continue;
+    changed.add(
+      source
+        ..isActive = active
+        ..updatedAt = now,
+    );
+  }
+  if (changed.isEmpty) return Future.value();
+  return sourceRepository.putAll(changed);
+}
+
+/// Category header with a tri-state checkbox: all on, all off, or a dash when
+/// only some of the category's sources are on.
+class SourceCategoryHeaderGlitch extends StatelessWidget {
+  const SourceCategoryHeaderGlitch({
+    super.key,
+    required this.category,
+    required this.sources,
+    required this.onToggle,
+  });
+
+  final SourceCategoryGlitch category;
+
+  /// Every source in the category (active and inactive) used for the state.
+  final List<Source> sources;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final ko = context.koGlitch;
+    final active = sources.where((s) => s.isActive == true).length;
+    final total = sources.length;
+    final value = active == 0 ? false : (active == total ? true : null);
+    return CheckboxListTile(
+      key: ValueKey('source-category-${category.keyGlitch}'),
+      tristate: true,
+      value: value,
+      onChanged: (_) => onToggle(),
+      controlAffinity: ListTileControlAffinity.leading,
+      title: Text(category.labelGlitch(ko)),
+      subtitle: Text(ko ? '$active/$total 켜짐' : '$active of $total on'),
+    );
+  }
+}
+
+/// One source row in the source-management screen: its checkbox toggles
+/// isActive (not isAdded).
+class SourceManagementRowGlitch extends StatelessWidget {
+  const SourceManagementRowGlitch({
+    super.key,
+    required this.source,
+    required this.onToggleActive,
+    this.showItemType = false,
+  });
+
+  final Source source;
+  final VoidCallback onToggleActive;
+  final bool showItemType;
+
+  @override
+  Widget build(BuildContext context) {
+    final parts = <String>[
+      languageName(context, (source.lang ?? '').toLowerCase()),
+      if (showItemType) itemTypeLabelGlitch(source.itemType),
+    ];
+    return CheckboxListTile(
+      key: ValueKey('source-active-${source.id}'),
+      value: source.isActive == true,
+      onChanged: (_) => onToggleActive(),
+      secondary: SourceIcon(iconUrl: source.iconUrl),
+      title: Text(source.name ?? ''),
+      subtitle: Text(parts.join(' · ')),
+      controlAffinity: ListTileControlAffinity.leading,
+      contentPadding: const EdgeInsets.symmetric(horizontal: ShioriSpace.s16),
+    );
+  }
+}
+
+String itemTypeLabelGlitch(ItemType type) => switch (type) {
+  ItemType.manga => '만화',
+  ItemType.anime => '영상',
+  ItemType.novel => '소설',
+};
 
 class BrowseRecentTileGlitch extends ConsumerWidget {
   const BrowseRecentTileGlitch({super.key});
@@ -59,105 +151,137 @@ class BrowseSwapPopularLatestTileGlitch extends ConsumerWidget {
   }
 }
 
-class SourceLayoutGlitch extends ConsumerWidget {
-  const SourceLayoutGlitch({
+/// One category tab of the source-management screen. Non-adult tabs are tied
+/// to one itemType, so they keep the drag/up-down reorder saving to that
+/// type's browse layout; the adult tab mixes item types and sorts by name.
+class SourceCategoryListGlitch extends ConsumerWidget {
+  const SourceCategoryListGlitch({
     super.key,
-    required this.entries,
-    required this.itemType,
+    required this.category,
+    required this.sources,
+    this.orderItemType,
   });
-  final List<Source> entries;
-  final ItemType itemType;
+
+  final SourceCategoryGlitch category;
+
+  /// Every added source classified into this category.
+  final List<Source> sources;
+  final ItemType? orderItemType;
+
+  Future<void> _save(
+    BuildContext context,
+    Future<void> Function() action,
+  ) async {
+    try {
+      await action();
+    } catch (_) {
+      if (context.mounted) toastSaveFailedGlitch(context);
+    }
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final ko = context.koGlitch;
     final settings = ref.watch(browseLayoutProviderGlitch);
-    final order =
-        (settings.value ?? defaultBrowseLayoutGlitch)[itemType.name] as List;
-    final sources = orderedBrowseSourcesGlitch(entries, order);
-    final languages =
-        entries.map((s) => (s.lang ?? '').toLowerCase()).toSet().toList()
-          ..sort();
-    Future<void> save(Future<void> Function() action) async {
-      try {
-        await action();
-      } catch (_) {
-        if (context.mounted) toastSaveFailedGlitch(context);
-      }
+    final order = orderItemType == null
+        ? const <dynamic>[]
+        : ((settings.asData?.value ??
+                      defaultBrowseLayoutGlitch)[orderItemType!.name]
+                  as List?) ??
+              const [];
+    final sorted = <Source>[...sources];
+    if (orderItemType != null) {
+      final ordered = orderedBrowseSourcesGlitch(sorted, order);
+      sorted
+        ..clear()
+        ..addAll(ordered);
+    } else {
+      sorted.sort((a, b) {
+        final type = a.itemType.index.compareTo(b.itemType.index);
+        if (type != 0) return type;
+        return (a.name ?? '').toLowerCase().compareTo(
+          (b.name ?? '').toLowerCase(),
+        );
+      });
     }
 
+    Future<void> toggle(List<Source> rows, bool active) =>
+        _save(context, () => setSourcesActiveGlitch(rows, active));
+
+    Future<void> toggleCategory() {
+      final allActive = sorted.every((s) => s.isActive == true);
+      return toggle(sorted, !allActive);
+    }
+
+    final header = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SourceCategoryHeaderGlitch(
+          category: category,
+          sources: sorted,
+          onToggle: toggleCategory,
+        ),
+        if (orderItemType != null && order.isNotEmpty)
+          ShioriSettingRow(
+            title: ko ? '소스 순서' : 'Source order',
+            trailing: ShioriButton.quiet(
+              onPressed: !settings.hasValue
+                  ? null
+                  : () => _save(
+                      context,
+                      () => ref
+                          .read(browseLayoutProviderGlitch.notifier)
+                          .setOrder(orderItemType!, []),
+                    ),
+              label: ko ? '기본 순서' : 'Reset order',
+            ),
+          ),
+      ],
+    );
+
     void reorder(int oldIndex, int newIndex) {
-      final changed = [...sources];
+      final changed = [...sorted];
       changed.insert(newIndex, changed.removeAt(oldIndex));
-      save(
+      _save(
+        context,
         () => ref
             .read(browseLayoutProviderGlitch.notifier)
-            .setOrder(itemType, changed.map(browseSourceKeyGlitch).toList()),
+            .setOrder(
+              orderItemType!,
+              changed.map(browseSourceKeyGlitch).toList(),
+            ),
+      );
+    }
+
+    Widget row(int index) {
+      final source = sorted[index];
+      return SourceManagementRowGlitch(
+        source: source,
+        showItemType: category.isAdultGlitch,
+        onToggleActive: () => toggle([source], !(source.isActive == true)),
+      );
+    }
+
+    if (orderItemType == null) {
+      return ListView.builder(
+        padding: pageInsets(context),
+        itemCount: sorted.length + 1,
+        itemBuilder: (context, index) => index == 0 ? header : row(index - 1),
       );
     }
 
     return ReorderableListView.builder(
       buildDefaultDragHandles: false,
-      header: Column(
-        children: [
-          const BrowseRecentTileGlitch(),
-          for (final language in languages)
-            ShioriSwitchRow(
-              title: languageName(context, language),
-              value: entries.any(
-                (s) =>
-                    (s.lang ?? '').toLowerCase() == language &&
-                    s.isActive == true,
-              ),
-              onChanged: (active) => save(
-                () => sourceRepository.putAll([
-                  for (final source in entries)
-                    if ((source.lang ?? '').toLowerCase() == language)
-                      source
-                        ..isActive = active
-                        ..updatedAt = DateTime.now().millisecondsSinceEpoch,
-                ]),
-              ),
-            ),
-          ShioriSettingRow(
-            title: ko ? '소스 표시 및 순서' : 'Source visibility and order',
-            trailing: ShioriButton.quiet(
-              onPressed: !settings.hasValue || order.isEmpty
-                  ? null
-                  : () => save(
-                      () => ref
-                          .read(browseLayoutProviderGlitch.notifier)
-                          .setOrder(itemType, []),
-                    ),
-              label: ko ? '기본 순서' : 'Reset order',
-            ),
-          ),
-        ],
-      ),
-      itemCount: sources.length,
+      padding: pageInsets(context),
+      header: header,
+      itemCount: sorted.length,
       onReorderItem: reorder,
       itemBuilder: (context, index) {
-        final source = sources[index];
+        final source = sorted[index];
         return Row(
           key: ValueKey(browseSourceKeyGlitch(source)),
           children: [
-            Expanded(
-              child: CheckboxListTile(
-                secondary: SourceIcon(iconUrl: source.iconUrl),
-                title: Text(source.name ?? ''),
-                subtitle: Text(
-                  languageName(context, (source.lang ?? '').toLowerCase()),
-                ),
-                value: source.isAdded == true,
-                onChanged: source.isActive != true
-                    ? null
-                    : (visible) => save(
-                        () => sourceRepository.save(
-                          source..isAdded = visible == true,
-                        ),
-                      ),
-              ),
-            ),
+            Expanded(child: row(index)),
             if (settings.hasValue && isTv) ...[
               IconButton(
                 tooltip: ko ? '위로' : 'Move up',
@@ -166,7 +290,7 @@ class SourceLayoutGlitch extends ConsumerWidget {
               ),
               IconButton(
                 tooltip: ko ? '아래로' : 'Move down',
-                onPressed: index == sources.length - 1
+                onPressed: index == sorted.length - 1
                     ? null
                     : () => reorder(index, index + 1),
                 icon: const Icon(Symbols.arrow_downward_rounded),

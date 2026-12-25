@@ -5,6 +5,7 @@ import 'package:mangayomi/glitch/services/extension_catalog_glitch.dart'; // GLI
 import 'package:mangayomi/glitch/services/extension_repositories_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/utils/version_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/repositories/source_size_glitch.dart'; // GLITCH
+
 import 'dart:convert';
 
 import 'package:mangayomi/eval/model/filter.dart';
@@ -58,7 +59,8 @@ Future<List<Source>> fetchRepoSources({
                   source.sourceCodeLanguage == SourceCodeLanguage.lnreader ||
                   source.appMinVerReq == null ||
                   source.appMinVerReq!.isEmpty ||
-                  compareVersions(glitchUpstreamVersion, source.appMinVerReq!) > -1), // GLITCH
+                  compareVersions(glitchUpstreamVersion, source.appMinVerReq!) >
+                      -1), // GLITCH
         )
         .toList();
   } else {
@@ -113,7 +115,10 @@ Future<List<Source>> fetchRepoSources({
                     offeredForGlitch(source, itemType) && // GLITCH
                     (source.appMinVerReq == null ||
                         source.appMinVerReq!.isEmpty ||
-                        compareVersions(glitchUpstreamVersion, source.appMinVerReq!) > // GLITCH
+                        compareVersions(
+                              glitchUpstreamVersion,
+                              source.appMinVerReq!,
+                            ) > // GLITCH
                             -1),
               )
               .toList();
@@ -128,7 +133,9 @@ Future<List<Source>> fetchRepoSources({
     }
   }
 
-  return sourceList.map((s) => localMihonListingGlitch(s, sourceRepository.getById)).toList(); // GLITCH
+  return sourceList
+      .map((s) => localMihonListingGlitch(s, sourceRepository.getById))
+      .toList(); // GLITCH
 }
 
 /// Takes in what [repo] lists: an extension seen for the first time is
@@ -139,10 +146,15 @@ Future<void> recordRepoSources(
   ItemType itemType,
 ) async {
   final recorded = <Source>[]; // GLITCH
-  for (final listing in sourceList) { // GLITCH
-    final source = localMihonListingGlitch(listing, sourceRepository.getById); // GLITCH
+  for (final listing in sourceList) {
+    // GLITCH
+    final source = localMihonListingGlitch(
+      listing,
+      sourceRepository.getById,
+    ); // GLITCH
     recorded.add(source); // GLITCH
-    if (await newListingGlitch(source, repo)) { // GLITCH
+    if (await newListingGlitch(source, repo)) {
+      // GLITCH
       await _addNewSource(source, repo, source.itemType); // GLITCH
     }
   }
@@ -223,7 +235,10 @@ Future<void> applyExtensionUpdates({
   // GLITCH
   required ItemType itemType,
 }) async {
-  for (final installed in sourceRepository.getAddedByItemType(itemType)) {
+  for (final installed in sourceRepository.getAddedAndActiveByItemType(
+    itemType,
+  )) {
+    // GLITCH
     if (installed.isLocal ?? false) continue;
     final offer = chooseUpdate(installed, offers[installed.id] ?? const []);
     if (offer == null) {
@@ -317,22 +332,32 @@ Future<void> updateSource(
   Repo? repo,
   ItemType itemType, {
   bool Function()? canInstallGlitch,
-}) => installOnceGlitch(source, () async { // GLITCH
+}) => installOnceGlitch(source, () async {
+  // GLITCH
   final http = MClient.init(reqcopyWith: repoRequestGlitch); // GLITCH
-  if (!runnableGlitch(source, itemType)) throw StateError('Unsupported extension type');
+  if (!runnableGlitch(source, itemType)) {
+    throw StateError('Unsupported extension type');
+  }
   source = localMihonListingGlitch(source, sourceRepository.getById); // GLITCH
-  final installed = source.id == null ? null : sourceRepository.getById(source.id!);
+  final installed = source.id == null
+      ? null
+      : sourceRepository.getById(source.id!);
   if (installed?.isAdded == true && installed!.itemType != itemType) {
     throw StateError('Conflicting installed extension type'); // GLITCH
   }
   source = Source.fromJson(source.toJson())..itemType = itemType;
-  final req = await downloadExtensionGlitch(http, source.sourceCodeUrl!); // GLITCH
+  final req = await downloadExtensionGlitch(
+    http,
+    source.sourceCodeUrl!,
+  ); // GLITCH
   final sourceCode =
       (source.sourceCodeLanguage == SourceCodeLanguage.mihon ||
           source.sourceCodeLanguage == SourceCodeLanguage.aidoku)
       ? base64.encode(req.bodyBytes)
       : req.body;
-  if (!sourceCodeFitsGlitch(sourceCode)) throw sourceTooLargeGlitch(source); // GLITCH
+  if (!sourceCodeFitsGlitch(sourceCode)) {
+    throw sourceTooLargeGlitch(source); // GLITCH
+  }
 
   Map<String, String> headers = {};
   bool? supportLatest;
@@ -369,7 +394,12 @@ Future<void> updateSource(
   final existing = source.id != null
       ? sourceRepository.getById(source.id!)
       : null;
-  restoreMihonPreferencesGlitch(existing, source, (repo ?? existing?.repo)?.jsonUrl, preferenceList); // GLITCH
+  restoreMihonPreferencesGlitch(
+    existing,
+    source,
+    (repo ?? existing?.repo)?.jsonUrl,
+    preferenceList,
+  ); // GLITCH
   final updatedSource = Source()
     ..headers = jsonEncode(headers)
     ..supportLatest = supportLatest
@@ -378,6 +408,9 @@ Future<void> updateSource(
         ? jsonEncode(preferenceList.map((e) => e.toJson()).toList())
         : null
     ..isAdded = true
+    ..isActive =
+        existing?.isActive ??
+        true // GLITCH: keep a source switched off
     ..isPinned = existing?.isPinned ?? false
     ..lastUsed = existing?.lastUsed ?? false
     ..sourceCode = sourceCode
@@ -389,7 +422,8 @@ Future<void> updateSource(
     ..dateFormatLocale = source.dateFormatLocale
     ..hasCloudflare = source.hasCloudflare
     ..iconUrl = source.iconUrl
-    ..unclassifiedGlitch = source.unclassifiedGlitch // GLITCH
+    ..unclassifiedGlitch = source
+        .unclassifiedGlitch // GLITCH
     ..typeSource = source.typeSource
     ..lang = source.lang
     ..isNsfw = source.isNsfw
@@ -406,7 +440,10 @@ Future<void> updateSource(
     ..repo = repo ?? existing?.repo
     ..updatedAt = DateTime.now().millisecondsSinceEpoch;
 
-  await sourceRepository.save(updatedSource, allowedGlitch: canInstallGlitch); // GLITCH
+  await sourceRepository.save(
+    updatedSource,
+    allowedGlitch: canInstallGlitch,
+  ); // GLITCH
 }); // GLITCH
 
 Future<void> _addNewSource(Source source, Repo? repo, ItemType itemType) async {
@@ -420,7 +457,8 @@ Future<void> _addNewSource(Source source, Repo? repo, ItemType itemType) async {
     ..dateFormatLocale = source.dateFormatLocale
     ..hasCloudflare = source.hasCloudflare
     ..iconUrl = source.iconUrl
-    ..unclassifiedGlitch = source.unclassifiedGlitch // GLITCH
+    ..unclassifiedGlitch = source
+        .unclassifiedGlitch // GLITCH
     ..typeSource = source.typeSource
     ..lang = source.lang
     ..isNsfw = source.isNsfw
@@ -431,7 +469,9 @@ Future<void> _addNewSource(Source source, Repo? repo, ItemType itemType) async {
     ..sourceCodeLanguage = source.sourceCodeLanguage
     ..isFullData = source.isFullData ?? false
     ..appMinVerReq = source.appMinVerReq
-    ..additionalParams = source.additionalParams ?? "" // GLITCH
+    ..additionalParams =
+        source.additionalParams ??
+        "" // GLITCH
     ..isObsolete = false
     ..notes = source.notes
     ..repo = repo
@@ -555,7 +595,10 @@ Future<Map<String, String>> fetchHeadersMihon(
 }) async {
   try {
     final name = source.itemType == ItemType.anime ? "Anime" : "Manga";
-    final data = await mihonMetadataGlitch<List>(source, 'headers$name'); // GLITCH
+    final data = await mihonMetadataGlitch<List>(
+      source,
+      'headers$name',
+    ); // GLITCH
     final Map<String, String> headers = {};
     for (var i = 0; i + 1 < data.length; i += 2) {
       headers[data[i].toString()] = data[i + 1].toString();
@@ -579,7 +622,10 @@ Future<bool> fetchSupportLatestMihon(
 }) async {
   try {
     final name = source.itemType == ItemType.anime ? "Anime" : "Manga";
-    final data = await mihonMetadataGlitch<bool>(source, 'supportLatest$name'); // GLITCH
+    final data = await mihonMetadataGlitch<bool>(
+      source,
+      'supportLatest$name',
+    ); // GLITCH
     return data;
   } catch (error, stackTrace) {
     if (strict) rethrow; // GLITCH
@@ -599,7 +645,10 @@ Future<FilterList?> fetchFilterListMihon(
 }) async {
   try {
     final name = source.itemType == ItemType.anime ? "Anime" : "Manga";
-    final data = await mihonMetadataGlitch<List>(source, 'filters$name'); // GLITCH
+    final data = await mihonMetadataGlitch<List>(
+      source,
+      'filters$name',
+    ); // GLITCH
     return FilterList(filtersFromJson(data));
   } catch (error, stackTrace) {
     if (strict) rethrow; // GLITCH
@@ -715,7 +764,10 @@ Future<List<SourcePreference>?> fetchPreferencesMihon(
 }) async {
   try {
     final name = source.itemType == ItemType.anime ? "Anime" : "Manga";
-    final data = await mihonMetadataGlitch<List>(source, 'preferences$name'); // GLITCH
+    final data = await mihonMetadataGlitch<List>(
+      source,
+      'preferences$name',
+    ); // GLITCH
     return data
         .whereType<Map<String, dynamic>>()
         .map(

@@ -8,6 +8,7 @@ import 'package:mangayomi/glitch/services/wireguard/exit_store_glitch.dart'; // 
 import 'package:mangayomi/glitch/services/wireguard/exit_tunnels_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/providers/always_show_bars_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/utils/duo_glitch.dart'; // GLITCH
+import 'package:mangayomi/glitch/utils/source_category_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/modules/main_view/duo_chrome_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/providers/chrome_options_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/providers/novel_translation_queue_glitch.dart'; // GLITCH
@@ -23,6 +24,7 @@ import 'package:mangayomi/glitch/modules/gamepad_ui/gamepad_ui_overlay_glitch.da
 import 'package:mangayomi/glitch/services/gamepad_keyboard_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/modules/widgets/text_field_focus_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/modules/widgets/system_bars_glitch.dart'; // GLITCH
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -145,6 +147,7 @@ void main(List<String> args) async {
       // Detect Android TV / leanback so the UI can branch on form factor.
       // No-op on other platforms. See #729.
       await initIsTv();
+      await SourceCategoryCatalogGlitch.load(); // GLITCH
       await DuoGlitch.load(); // GLITCH
       unawaited(AlwaysShowBarsGlitch.load()); // GLITCH
       await ChromeOptionGlitch.load(); // GLITCH
@@ -335,7 +338,9 @@ class _MyAppState extends ConsumerState<MyApp>
     );
     _initBackgroundWork();
     customDns = ref.read(customDnsStateProvider);
-    GlitchSniProxy.initFromStore(fresh: !ref.read(onboardingCompletedStateProvider)); // GLITCH
+    GlitchSniProxy.initFromStore(
+      fresh: !ref.read(onboardingCompletedStateProvider),
+    ); // GLITCH
     shaderUpscaleWantedGlitch(ref.read, 0); // GLITCH
     _initDeepLinks();
     _setupMpvConfig();
@@ -397,8 +402,9 @@ class _MyAppState extends ConsumerState<MyApp>
       if (obscured != _obscured) setState(() => _obscured = obscured);
       unawaited(GlitchSniProxy.onLifecycleState(state)); // GLITCH
       unawaited(ExitTunnelsGlitch.instance.onLifecycleState(state)); // GLITCH
-      if (state == AppLifecycleState.resumed) unawaited(resumeWebviewServerGlitch()); // GLITCH
-
+      if (state == AppLifecycleState.resumed) {
+        unawaited(resumeWebviewServerGlitch()); // GLITCH
+      }
     }
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
@@ -434,7 +440,9 @@ class _MyAppState extends ConsumerState<MyApp>
 
   @override
   Widget build(BuildContext context) {
-    ref.watch(novelTranslationQueueProviderGlitch.select((_) => null)); // GLITCH
+    ref.watch(
+      novelTranslationQueueProviderGlitch.select((_) => null),
+    ); // GLITCH
     ref.watch(downloadTranslateRunnerProviderGlitch); // GLITCH
     final followSystem = ref.watch(followSystemThemeStateProvider);
     final forcedDark = ref.watch(themeModeStateProvider);
@@ -485,7 +493,8 @@ class _MyAppState extends ConsumerState<MyApp>
         // trapping focus so the remote can't reach the surrounding buttons (a
         // dialog's Cancel/Add, etc.). Remap Up/Down to move focus app-wide: a
         // no-op everywhere except inside a text field, where it frees the field.
-        if (isTv && tvUpDownShortcutsGlitch) { // GLITCH
+        if (isTv && tvUpDownShortcutsGlitch) {
+          // GLITCH
           content = Shortcuts(
             shortcuts: const <ShortcutActivator, Intent>{
               SingleActivator(LogicalKeyboardKey.arrowDown):
@@ -500,7 +509,8 @@ class _MyAppState extends ConsumerState<MyApp>
         content = BackKeyUpGlitch(child: content); // GLITCH
         content = DuoChromeGlitch(child: content); // GLITCH
         content = GridExtentScopeGlitch(child: content); // GLITCH
-        content = SystemBarsGlitch( // GLITCH
+        content = SystemBarsGlitch(
+          // GLITCH
           color: Theme.of(context).scaffoldBackgroundColor,
           child: content,
         );
@@ -659,10 +669,18 @@ class _MyAppState extends ConsumerState<MyApp>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        l10n.label_value(l10n.name, repoDisplayGlitch(repoName ?? l10n.unknown)),
+                        l10n.label_value(
+                          l10n.name,
+                          repoDisplayGlitch(repoName ?? l10n.unknown),
+                        ),
                       ),
                       const SizedBox(height: 8),
-                      Text(l10n.label_value(l10n.url, repoDisplayGlitch(repoUrl ?? l10n.unknown))),
+                      Text(
+                        l10n.label_value(
+                          l10n.url,
+                          repoDisplayGlitch(repoUrl ?? l10n.unknown),
+                        ),
+                      ),
                       const SizedBox(height: 16),
                       Text(l10n.repositoriesGlitch), // GLITCH
                       const SizedBox(height: 4),
@@ -698,7 +716,9 @@ class _MyAppState extends ConsumerState<MyApp>
                           botToast(l10n.unsupported_repo);
                           return;
                         }
-                        final repo = await ref.read(getRepoInfosProvider(jsonUrl: url).future);
+                        final repo = await ref.read(
+                          getRepoInfosProvider(jsonUrl: url).future,
+                        );
                         if (!mounted) return;
                         if (repo == null) {
                           botToast(l10n.unsupported_repo);
@@ -706,8 +726,13 @@ class _MyAppState extends ConsumerState<MyApp>
                         }
                         additions.add(repo);
                       }
-                      final provider = extensionsRepoStateProvider(ItemType.manga);
-                      await ref.read(provider.notifier).set([...ref.read(provider), ...additions]);
+                      final provider = extensionsRepoStateProvider(
+                        ItemType.manga,
+                      );
+                      await ref.read(provider.notifier).set([
+                        ...ref.read(provider),
+                        ...additions,
+                      ]);
                       botToast(l10n.repo_added);
                     },
                   ),
@@ -898,4 +923,3 @@ class _MouseBackButtonHandler extends StatelessWidget {
     );
   }
 }
-
