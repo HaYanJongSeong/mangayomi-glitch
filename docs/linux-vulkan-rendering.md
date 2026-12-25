@@ -117,3 +117,32 @@ instance for the layer to hook.
   Isar DB and settings are untouched.
 * The debug bundle needs `libmpv.so.2` from the AppImage (or system libmpv) in
   `LD_LIBRARY_PATH`; the build directory itself does not bundle it.
+
+## Experimental fork engine (linux-vulkan-renderer-3.50.4) — not shipped in 0.9.666+glitch-miriam.6
+
+On 2026-12-26 an engine fork proved that the GTK embedder can present Impeller's
+Vulkan backend directly:
+
+* Fork: `https://github.com/HaYanJongSeong/flutter`, branch
+  `linux-vulkan-renderer-3.50.4`, commit `1444baa0a3d` (`[linux] Add
+  experimental Vulkan renderer for the GTK embedder`, 8 files). It adds
+  `fl_vulkan_manager.{h,cc}` / `fl_view_renderer_vulkan.{h,cc}` and
+  `FLUTTER_LINUX_RENDERER=vulkan`; verified under Xvfb with an RTX 3070 and
+  llvmpipe (`Impeller rendering backend (VulkanSDF)`, resize 1280x720 ->
+  800x500 -> 1100x700).
+* Why it is not integrated into the `.6` AppImage yet:
+  1. Only a `host_debug_unopt` engine artifact exists (`libflutter_linux_gtk.so`);
+     the AppImage needs a release/profile Linux-x64 engine build (`flutter_linux_gtk`
+     for the release runtime) and an A/B validation on the real session.
+  2. The minimal fork renderer does not implement `FlutterCompositor` layers,
+     platform views or external textures (`external_texture_frame_callback`,
+     `FlTexture`). The in-app media_kit `Video` texture would not render, which
+     breaks normal playback; MAKO currently works because X11-embed puts mpv in
+     a Vulkan child window (`docs/x11-embed-mako.md`).
+  3. Only the X11 (XWayland) surface path was tested; the Wayland surface path
+     is untested (and the user session is KDE Wayland, so it would force
+     `GDK_BACKEND=x11` + `FLUTTER_LINUX_RENDERER=vulkan`).
+  4. No vsync/frame-pacing tuning or unit tests for the new manager.
+* Follow-up needed before it can ship: release engine build, compositor +
+  external texture support (upstream #193003 / #189584 alignment), Wayland
+  subsurface presentation, and app smoke tests (video, covers, input).

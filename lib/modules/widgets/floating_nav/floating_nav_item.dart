@@ -122,26 +122,40 @@ class FloatingNavItem extends StatelessWidget {
       label: destination.label,
       selected: selected,
       button: true,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Center(
-          child: Transform.translate(
-            offset: Offset(nudge, 0),
-            child: TweenAnimationBuilder<double>(
-              tween: Tween(end: iconSize),
-              duration: FloatingNavBar.duration,
-              curve: FloatingNavBar.curve,
-              builder: (context, size, _) {
-                if (!light) return themedItem(size, color);
-                return TweenAnimationBuilder<Color?>(
-                  tween: ColorTween(end: color),
-                  duration: FloatingNavBar.duration,
-                  curve: FloatingNavBar.curve,
-                  builder: (context, animatedColor, _) =>
-                      themedItem(size, animatedColor ?? color),
-                );
-              },
+      // GLITCH: the bar's items are plain gesture detectors, so a gamepad's
+      // d-pad could never reach them and A could not select a tab. A
+      // focusable action detector gives every item a focus node in the
+      // traversal order and maps Enter/Space (gamepad A) to [onTap].
+      child: FocusableActionDetector(
+        actions: <Type, Action<Intent>>{
+          ActivateIntent: CallbackAction<ActivateIntent>(
+            onInvoke: (_) {
+              onTap();
+              return null;
+            },
+          ),
+        },
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: Center(
+            child: Transform.translate(
+              offset: Offset(nudge, 0),
+              child: TweenAnimationBuilder<double>(
+                tween: Tween(end: iconSize),
+                duration: FloatingNavBar.duration,
+                curve: FloatingNavBar.curve,
+                builder: (context, size, _) {
+                  if (!light) return themedItem(size, color);
+                  return TweenAnimationBuilder<Color?>(
+                    tween: ColorTween(end: color),
+                    duration: FloatingNavBar.duration,
+                    curve: FloatingNavBar.curve,
+                    builder: (context, animatedColor, _) =>
+                        themedItem(size, animatedColor ?? color),
+                  );
+                },
+              ),
             ),
           ),
         ),

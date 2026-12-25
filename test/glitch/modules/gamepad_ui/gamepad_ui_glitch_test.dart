@@ -95,4 +95,46 @@ void main() {
     );
     expect(sized.width, 28);
   });
+
+  testWidgets('focus highlight is re-measured after a window resize', (
+    tester,
+  ) async {
+    GamepadGlitch.connected.value = true;
+    addTearDown(tester.view.reset);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 600);
+    await tester.pumpWidget(
+      app(
+        child: Focus(
+          autofocus: true,
+          child: const SizedBox(width: 80, height: 40),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    Rect highlightedRect() {
+      final widget = tester.widget(
+        find.byWidgetPredicate(
+          (w) => w.runtimeType.toString() == '_FocusSpotlightGlitch',
+        ),
+      ) as dynamic;
+      return widget.rect as Rect;
+    }
+
+    final before = highlightedRect();
+    expect(before.center.dx, closeTo(400, 1));
+    expect(before.center.dy, closeTo(300, 1));
+
+    // Going fullscreen changes the window size without moving focus.
+    tester.view.physicalSize = const Size(1600, 1000);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    final after = highlightedRect();
+    expect(after.center.dx, closeTo(800, 1));
+    expect(after.center.dy, closeTo(500, 1));
+    expect(after.center, isNot(before.center));
+  });
 }

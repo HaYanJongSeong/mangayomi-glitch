@@ -22,23 +22,34 @@ class GamepadUiOverlayGlitch extends StatefulWidget {
   State<GamepadUiOverlayGlitch> createState() => _GamepadUiOverlayGlitchState();
 }
 
-class _GamepadUiOverlayGlitchState extends State<GamepadUiOverlayGlitch> {
+class _GamepadUiOverlayGlitchState extends State<GamepadUiOverlayGlitch>
+    with WidgetsBindingObserver {
   final GlobalKey _stackKey = GlobalKey();
   Rect? _focusRect;
   FocusNode? _lastFocus;
+  Size? _windowSize;
   bool _refreshScheduled = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     FocusManager.instance.addListener(_onFocusChanged);
     _scheduleRefresh();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     FocusManager.instance.removeListener(_onFocusChanged);
     super.dispose();
+  }
+
+  /// Fullscreen toggles and window resizes change the metrics without moving
+  /// focus, so the cached highlight rect would stay at the old window size.
+  @override
+  void didChangeMetrics() {
+    _scheduleRefresh();
   }
 
   void _onFocusChanged() {
@@ -122,6 +133,13 @@ class _GamepadUiOverlayGlitchState extends State<GamepadUiOverlayGlitch> {
   @override
   Widget build(BuildContext context) {
     final accent = Theme.of(context).colorScheme.primary;
+    // MediaQuery-driven rebuilds (fullscreen, rotation, window resize) also
+    // re-measure the focused widget after the new layout has settled.
+    final windowSize = MediaQuery.maybeSizeOf(context);
+    if (windowSize != null && windowSize != _windowSize) {
+      _windowSize = windowSize;
+      _scheduleRefresh();
+    }
     return Stack(
       key: _stackKey,
       children: [
