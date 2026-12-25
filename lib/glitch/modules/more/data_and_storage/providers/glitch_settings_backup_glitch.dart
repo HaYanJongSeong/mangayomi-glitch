@@ -55,7 +55,6 @@ const glitchBackupFilesGlitch = [
   'glitch_external_player_mode',
   'glitch_video_upscale_mode',
   'glitch_video_overlay',
-  'glitch_gamepad_ui.json',
   'glitch_live_sync_settings.json',
   'glitch_exit_nodes.json',
   'glitch_source_exit.json',

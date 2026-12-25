@@ -1,5 +1,4 @@
 import '../../../glitch/modules/library/widgets/library_selection_glitch.dart'; // GLITCH
-import 'package:mangayomi/glitch/modules/gamepad_ui/gamepad_detail_glitch.dart'; // GLITCH
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mangayomi/models/settings.dart';
@@ -64,12 +63,7 @@ class _LibraryGridViewWidgetState extends State<LibraryGridViewWidget> {
               builder: (context, ref, child) {
                 return Padding(
                   padding: const EdgeInsets.all(2),
-                  child: GamepadDetailScopeGlitch( // GLITCH
-                    detail: gamepadDetailForMangaGlitch(
-                      entry,
-                      image: resolveCoverImage(entry, ref),
-                    ),
-                    child: CoverViewWidget(
+                  child: CoverViewWidget(
                     // On TV, make the first cover the content's focus target so the
                     // d-pad reliably lands on the grid (not the app bar).
                     autofocus: isTv && index == 0,
@@ -150,7 +144,6 @@ class _LibraryGridViewWidgetState extends State<LibraryGridViewWidget> {
                           ),
                         ),
                     ],
-                  ),
                   ),
                 );
               },

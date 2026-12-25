@@ -1,6 +1,4 @@
 import 'package:mangayomi/glitch/modules/widgets/navigation_bottom_space_glitch.dart'; // GLITCH
-import 'package:mangayomi/glitch/modules/gamepad_ui/gamepad_detail_glitch.dart'; // GLITCH
-import 'package:mangayomi/modules/library/widgets/library_entry_utils.dart'; // GLITCH
 import '../../glitch/modules/history/providers/history_data_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/modules/widgets/cover_image_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/modules/library/widgets/custom_cover_image_glitch.dart'; // GLITCH
@@ -258,12 +256,7 @@ class _HistoryTabState extends ConsumerState<HistoryTab>
     VoidCallback? onTap,
     Widget? trailing,
   }) {
-    return GamepadDetailScopeGlitch( // GLITCH
-      detail: gamepadDetailForMangaGlitch(
-        manga,
-        image: resolveCoverImage(manga, ref),
-      ),
-      child: ShioriListRow(
+    return ShioriListRow(
       leading: ShioriThumbnail(
         height: _thumbHeight,
         semanticLabel: openDetail ? manga.name : null,
@@ -277,7 +270,6 @@ class _HistoryTabState extends ConsumerState<HistoryTab>
       subtitle: '$chapterName · ${dateFormatHour(date, context)}',
       onTap: onTap,
       trailing: trailing,
-      ),
     );
   }
 

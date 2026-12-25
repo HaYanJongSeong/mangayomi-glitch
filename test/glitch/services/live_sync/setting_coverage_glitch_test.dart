@@ -76,7 +76,6 @@ const _synced = <String, Object>{
   'glitch_download_ahead_novel': ['client.download_ahead_novel'],
   'glitch_download_ahead_anime': ['client.download_ahead_anime'],
   'glitch_video_overlay': ['client.video_enhance'],
-  'glitch_gamepad_ui.json': _device,
   'glitch_source_exit.json': ['extension_exit'],
   'glitch_back_dead_zone': ['client.reader_back_dead_zone'],
   'glitch_page_curl': ['client.reader_page_curl'],

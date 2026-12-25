@@ -63,7 +63,6 @@ import 'package:mangayomi/glitch/modules/widgets/cast_glitch.dart';
 import 'package:mangayomi/glitch/services/cast/controller_glitch.dart';
 import 'package:mangayomi/glitch/modules/anime/video_enhance_tiles_glitch.dart';
 import 'package:mangayomi/glitch/modules/anime/video_enhance_glitch.dart';
-import 'package:mangayomi/glitch/modules/gamepad_ui/gamepad_ui_tiles_glitch.dart';
 
 class GlitchSettingsTile extends StatelessWidget {
   const GlitchSettingsTile({super.key});
@@ -194,13 +193,6 @@ class GlitchSectionGlitch {
         if (DuoGlitch.current)
           const ChromeOptionTileGlitch(ChromeOptionGlitch.duoReaderRail),
       ],
-    ),
-    GlitchSectionGlitch(
-      'gamepad',
-      '게임패드',
-      'Gamepad',
-      Symbols.sports_esports_rounded,
-      () => const [GamepadUiTilesGlitch()],
     ),
     GlitchSectionGlitch(
       'library',

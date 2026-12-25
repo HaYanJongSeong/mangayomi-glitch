@@ -1,151 +1,98 @@
-import 'dart:io';
-
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:mangayomi/glitch/modules/gamepad_ui/gamepad_detail_glitch.dart';
-import 'package:mangayomi/glitch/modules/gamepad_ui/gamepad_hints_glitch.dart';
 import 'package:mangayomi/glitch/modules/gamepad_ui/gamepad_ui_overlay_glitch.dart';
-import 'package:mangayomi/glitch/modules/gamepad_ui/gamepad_ui_settings_glitch.dart';
 import 'package:mangayomi/glitch/services/gamepad_keyboard_glitch.dart';
+import 'package:mangayomi/glitch/services/gamepad_pointer_glitch.dart';
 
 void main() {
-  group('gamepadHintsGlitch', () {
-    test('shows screen-specific hints for player, reader and other screens', () {
-      final player = gamepadHintsGlitch('/animePlayerView', ko: true);
-      expect(
-        player.map((h) => h.glyph),
-        containsAll([
-          GamepadHintButtonGlitch.dpad,
-          GamepadHintButtonGlitch.a,
-          GamepadHintButtonGlitch.b,
-          GamepadHintButtonGlitch.start,
-          GamepadHintButtonGlitch.leftStick,
-          GamepadHintButtonGlitch.r3,
-          GamepadHintButtonGlitch.l3,
-        ]),
-      );
-      expect(player.any((h) => h.label.contains('재생')), isTrue);
-
-      final reader = gamepadHintsGlitch('/mangaReaderView', ko: true);
-      expect(reader.any((h) => h.label.contains('쪽')), isTrue);
-      expect(
-        reader.any((h) => h.glyph == GamepadHintButtonGlitch.start),
-        isFalse,
-      );
-
-      final home = gamepadHintsGlitch('/MangaLibrary', ko: false);
-      expect(home.first.label, 'Move');
-      expect(home.any((h) => h.label == 'Back'), isTrue);
-      expect(
-        home.any((h) => h.glyph == GamepadHintButtonGlitch.leftStick),
-        isTrue,
-      );
-    });
-
-    test('either stick highlights the shared stick hint', () {
-      expect(
-        GamepadHintBarGlitch.isActive(GamepadHintButtonGlitch.leftStick, {
-          GamepadHintButtonGlitch.rightStick,
-        }),
-        isTrue,
-      );
-      expect(
-        GamepadHintBarGlitch.isActive(GamepadHintButtonGlitch.a, {
-          GamepadHintButtonGlitch.b,
-        }),
-        isFalse,
-      );
-    });
+  setUp(() {
+    GamepadGlitch.connected.value = false;
+    GamepadGlitch.pointer.state.value = GamepadPointerStateGlitch.initial;
   });
 
-  group('GamepadHintBarGlitch', () {
-    testWidgets('renders every hint and highlights the pressed button', (
-      tester,
-    ) async {
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: Center(
-              child: GamepadHintBarGlitch(
-                hints: gamepadHintsGlitch('/MangaLibrary', ko: true),
-                pressed: {GamepadHintButtonGlitch.a},
-              ),
-            ),
-          ),
-        ),
-      );
-      expect(find.text('D-PAD'), findsOneWidget);
-      expect(find.text('A'), findsOneWidget);
-      expect(find.text('선택'), findsOneWidget);
-      expect(find.text('뒤로'), findsOneWidget);
-      expect(find.text('L/R'), findsOneWidget);
-      expect(find.text('R3'), findsOneWidget);
-      expect(find.text('L3'), findsOneWidget);
-      final scale = tester.widget<AnimatedScale>(
-        find.ancestor(
-          of: find.text('A'),
-          matching: find.byType(AnimatedScale),
-        ),
-      );
-      expect(scale.scale, lessThan(1));
-    });
+  tearDown(() {
+    GamepadGlitch.connected.value = false;
+    GamepadGlitch.pointer.state.value = GamepadPointerStateGlitch.initial;
   });
 
-  group('GamepadDetailPanelGlitch', () {
-    testWidgets('shows the title, subtitle and info lines', (tester) async {
-      await tester.pumpWidget(
-        const MaterialApp(
-          home: Scaffold(
-            body: GamepadDetailPanelGlitch(
-              detail: GamepadItemDetailGlitch(
-                title: '테스트 작품',
-                subtitle: '테스트 소스',
-                lines: ['작가 홍길동', '장르 액션, 판타지'],
-              ),
-            ),
-          ),
+  Finder focusRing() => find.byWidgetPredicate(
+    (w) =>
+        w is CustomPaint &&
+        w.painter.runtimeType.toString() == '_FocusRingPainter',
+  );
+
+  Finder cursor() => find.byWidgetPredicate(
+    (w) =>
+        w is CustomPaint &&
+        w.painter.runtimeType.toString() == '_CursorPainter',
+  );
+
+  Widget app({required Widget child}) => MaterialApp(
+    home: GamepadUiOverlayGlitch(
+      child: Scaffold(body: Center(child: child)),
+    ),
+  );
+
+  testWidgets('draws no pad overlay while no gamepad is connected', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      app(
+        child: Focus(
+          autofocus: true,
+          child: const SizedBox(width: 80, height: 40),
         ),
-      );
-      expect(find.text('테스트 작품'), findsOneWidget);
-      expect(find.text('테스트 소스'), findsOneWidget);
-      expect(find.text('작가 홍길동'), findsOneWidget);
-      expect(find.text('장르 액션, 판타지'), findsOneWidget);
-    });
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(focusRing(), findsNothing);
+    expect(cursor(), findsNothing);
   });
 
-  group('GamepadDetailScopeGlitch', () {
-    testWidgets('publishes detail to descendants', (tester) async {
-      GamepadItemDetailGlitch? seen;
-      await tester.pumpWidget(
-        MaterialApp(
-          home: GamepadDetailScopeGlitch(
-            detail: const GamepadItemDetailGlitch(title: '작품'),
-            child: Builder(
-              builder: (context) {
-                seen = GamepadDetailScopeGlitch.maybeOf(context);
-                return const SizedBox.shrink();
-              },
-            ),
-          ),
+  testWidgets('draws only the focus ring around the focused widget', (
+    tester,
+  ) async {
+    GamepadGlitch.connected.value = true;
+    await tester.pumpWidget(
+      app(
+        child: Focus(
+          autofocus: true,
+          child: const SizedBox(width: 80, height: 40),
         ),
-      );
-      expect(seen?.title, '작품');
-    });
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(focusRing(), findsOneWidget);
+    expect(cursor(), findsNothing);
+    // The old pad chrome (hint chips, detail card) must not come back.
+    expect(find.text('D-PAD'), findsNothing);
+    expect(find.text('이동'), findsNothing);
+    expect(find.byIcon(Icons.image_not_supported_outlined), findsNothing);
   });
 
-  group('GamepadUiSettingsStoreGlitch', () {
-    test('defaults to everything on and round-trips changes', () async {
-      final dir = Directory.systemTemp.createTempSync('gamepad_ui_settings_');
-      addTearDown(() => dir.deleteSync(recursive: true));
-      final store = GamepadUiSettingsStoreGlitch(() async => dir);
-      expect(await store.load(), GamepadUiSettingsGlitch.defaults);
-      const changed = GamepadUiSettingsGlitch(
-        hintBar: false,
-        focusHighlight: true,
-        detailPanel: false,
-      );
-      await store.save(changed);
-      expect(await store.load(), changed);
-    });
+  testWidgets('shows the virtual cursor with its click ring', (tester) async {
+    GamepadGlitch.connected.value = true;
+    GamepadGlitch.pointer.state.value = const GamepadPointerStateGlitch(
+      position: Offset(120, 90),
+      visible: true,
+      leftPressed: true,
+      rightPressed: false,
+      leftStickActive: true,
+      rightStickActive: false,
+      serial: 1,
+    );
+    await tester.pumpWidget(
+      app(child: const SizedBox(width: 80, height: 40)),
+    );
+    await tester.pump();
+    expect(cursor(), findsOneWidget);
+    final sized = tester.widget<SizedBox>(
+      find
+          .ancestor(of: cursor(), matching: find.byType(SizedBox))
+          .first,
+    );
+    expect(sized.width, 28);
   });
 }

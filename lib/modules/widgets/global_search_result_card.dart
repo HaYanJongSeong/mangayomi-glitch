@@ -1,5 +1,4 @@
 import 'package:mangayomi/glitch/modules/library/widgets/custom_cover_image_glitch.dart'; // GLITCH
-import 'package:mangayomi/glitch/modules/gamepad_ui/gamepad_detail_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/modules/widgets/cover_image_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/modules/widgets/browse_cover_glitch.dart'; // GLITCH
 import 'package:material_ui/material_ui.dart';
@@ -13,7 +12,6 @@ import 'package:mangayomi/modules/widgets/bottom_text_widget.dart';
 import 'package:mangayomi/modules/widgets/tv_pill.dart';
 import 'package:mangayomi/repositories/manga_repository.dart';
 import 'package:mangayomi/utils/constant.dart';
-import 'package:mangayomi/utils/cached_network.dart';
 import 'package:mangayomi/utils/headers.dart';
 
 /// A search-result cover card: focusable/TV-navigable, watches the library
@@ -53,37 +51,12 @@ class _GlobalSearchResultCardState extends ConsumerState<GlobalSearchResultCard>
   Widget build(BuildContext context) {
     super.build(context);
     final getMangaDetail = widget.manga;
-    final detailLines = <String>[
-      if ((getMangaDetail.author ?? '').trim().isNotEmpty)
-        '작가 ${getMangaDetail.author!.trim()}',
-      if ((getMangaDetail.genre ?? const <String>[]).isNotEmpty)
-        '장르 ${getMangaDetail.genre!.take(3).join(', ')}',
-      if ((getMangaDetail.description ?? '').trim().isNotEmpty)
-        getMangaDetail.description!.replaceAll(RegExp(r'\s+'), ' ').trim(),
-    ];
-    final detailImage = coverProvider(
-      toImgUrl(browseCoverUrlGlitch(getMangaDetail, null)),
-      headers: ref.watch(
-        headersProvider(
-          source: widget.source.name!,
-          lang: widget.source.lang!,
-          sourceId: widget.source.id,
-        ),
-      ),
-    );
     // A bare GestureDetector never takes focus, so on a remote these covers
     // were unreachable: the only focusable things on the screen were the source
     // headers, and the d-pad could never get down into the results. Focus also
     // scrolls the card into view, and ensureVisible walks every enclosing
     // scrollable, so it moves the horizontal strip and the source list both.
-    return GamepadDetailScopeGlitch( // GLITCH
-      detail: GamepadItemDetailGlitch(
-        title: getMangaDetail.name ?? '',
-        subtitle: widget.source.name,
-        lines: detailLines,
-        image: detailImage,
-      ),
-      child: Focus(
+    return Focus(
       autofocus: widget.autofocus,
       onFocusChange: (f) {
         setState(() => _focused = f);
@@ -207,7 +180,6 @@ class _GlobalSearchResultCardState extends ConsumerState<GlobalSearchResultCard>
             ),
           ),
         ),
-      ),
       ),
     );
   }

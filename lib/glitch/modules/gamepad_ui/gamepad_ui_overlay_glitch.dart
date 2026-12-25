@@ -1,72 +1,44 @@
-import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:mangayomi/glitch/modules/gamepad_ui/gamepad_detail_glitch.dart';
-import 'package:mangayomi/glitch/modules/gamepad_ui/gamepad_hints_glitch.dart';
-import 'package:mangayomi/glitch/modules/gamepad_ui/gamepad_ui_settings_glitch.dart';
-import 'package:mangayomi/glitch/modules/main_view/duo_chrome_glitch.dart'
-    show locationGlitch;
 import 'package:mangayomi/glitch/services/gamepad_keyboard_glitch.dart';
 import 'package:mangayomi/glitch/services/gamepad_pointer_glitch.dart';
-import 'package:mangayomi/glitch/utils/locale_glitch.dart';
 
-/// Pad-optimised UI layer drawn above the whole app on Linux:
+/// Pad UI layer drawn above the whole app on Linux while a gamepad is
+/// connected:
 ///
-/// * a per-screen button hint bar (only while a gamepad is connected),
-/// * a strong focus highlight (outline + glow + pop) around the focused
+/// * the strong focus highlight (outline + glow + pop) around the focused
 ///   widget, with scroll-focus sync so the focused item is brought on screen,
-/// * a detail panel (title, thumbnail, info) for the focused item,
-/// * the virtual mouse cursor driven by the analog sticks,
-/// * pressed-button feedback on the hint bar.
+/// * the virtual mouse cursor driven by the analog sticks.
 ///
-/// Everything here is [IgnorePointer], so the layer never blocks the mouse,
-/// the virtual cursor or the keyboard.
-class GamepadUiOverlayGlitch extends ConsumerStatefulWidget {
-  const GamepadUiOverlayGlitch({
-    super.key,
-    required this.router,
-    required this.child,
-  });
+/// Nothing else is drawn — the app's own screens stay untouched (no hint bar,
+/// no pressed-button chips, no detail card). Everything here is
+/// [IgnorePointer], so the layer never blocks the mouse, the virtual cursor
+/// or the keyboard.
+class GamepadUiOverlayGlitch extends StatefulWidget {
+  const GamepadUiOverlayGlitch({super.key, required this.child});
 
-  final GoRouter router;
   final Widget child;
 
   @override
-  ConsumerState<GamepadUiOverlayGlitch> createState() =>
-      _GamepadUiOverlayGlitchState();
+  State<GamepadUiOverlayGlitch> createState() => _GamepadUiOverlayGlitchState();
 }
 
-class _GamepadUiOverlayGlitchState
-    extends ConsumerState<GamepadUiOverlayGlitch> {
+class _GamepadUiOverlayGlitchState extends State<GamepadUiOverlayGlitch> {
   final GlobalKey _stackKey = GlobalKey();
-  String _location = '/';
   Rect? _focusRect;
-  GamepadItemDetailGlitch? _detail;
   FocusNode? _lastFocus;
   bool _refreshScheduled = false;
 
   @override
   void initState() {
     super.initState();
-    _location = locationGlitch(widget.router);
-    widget.router.routerDelegate.addListener(_onRouteChanged);
     FocusManager.instance.addListener(_onFocusChanged);
     _scheduleRefresh();
   }
 
   @override
   void dispose() {
-    widget.router.routerDelegate.removeListener(_onRouteChanged);
     FocusManager.instance.removeListener(_onFocusChanged);
     super.dispose();
-  }
-
-  void _onRouteChanged() {
-    final next = locationGlitch(widget.router);
-    if (next != _location && mounted) {
-      setState(() => _location = next);
-    }
-    _scheduleRefresh();
   }
 
   void _onFocusChanged() {
@@ -87,7 +59,6 @@ class _GamepadUiOverlayGlitchState
     final focusChanged = !identical(focus, _lastFocus);
     _lastFocus = focus;
     Rect? rect;
-    GamepadItemDetailGlitch? detail;
     final context = focus?.context;
     if (focus != null && focus is! FocusScopeNode && context != null) {
       final box = context.findRenderObject();
@@ -101,33 +72,16 @@ class _GamepadUiOverlayGlitchState
         }
         if (rect.width < 2 || rect.height < 2) rect = null;
       }
-      detail = _detailFor(context);
     }
-    if (mounted && (rect != _focusRect || detail != _detail)) {
-      setState(() {
-        _focusRect = rect;
-        _detail = detail;
-      });
+    if (mounted && rect != _focusRect) {
+      setState(() => _focusRect = rect);
     }
-    if (focusChanged && context != null && context.mounted) {
-      final settings = ref.read(gamepadUiSettingsProviderGlitch);
-      if (GamepadGlitch.connected.value && settings.focusHighlight) {
-        _revealFocused(context);
-      }
+    if (focusChanged &&
+        GamepadGlitch.connected.value &&
+        context != null &&
+        context.mounted) {
+      _revealFocused(context);
     }
-  }
-
-  static GamepadItemDetailGlitch? _detailFor(BuildContext context) {
-    GamepadItemDetailGlitch? detail;
-    context.visitAncestorElements((element) {
-      final widget = element.widget;
-      if (widget is GamepadDetailScopeGlitch) {
-        detail = widget.detail;
-        return false;
-      }
-      return true;
-    });
-    return detail;
   }
 
   /// Scroll-focus sync: when the focused widget is outside its scrollable's
@@ -167,8 +121,6 @@ class _GamepadUiOverlayGlitchState
 
   @override
   Widget build(BuildContext context) {
-    final settings = ref.watch(gamepadUiSettingsProviderGlitch);
-    final ko = context.koGlitch;
     final accent = Theme.of(context).colorScheme.primary;
     return Stack(
       key: _stackKey,
@@ -182,35 +134,8 @@ class _GamepadUiOverlayGlitchState
                 if (!connected) return const SizedBox.shrink();
                 return Stack(
                   children: [
-                    if (settings.focusHighlight && _focusRect != null)
+                    if (_focusRect != null)
                       _FocusSpotlightGlitch(rect: _focusRect!, accent: accent),
-                    if (settings.detailPanel && _detail != null)
-                      Positioned(
-                        right: 20,
-                        bottom: settings.hintBar ? 76 : 20,
-                        child: GamepadDetailPanelGlitch(detail: _detail!),
-                      ),
-                    if (settings.hintBar)
-                      Positioned(
-                        left: 0,
-                        right: 0,
-                        bottom: 16,
-                        child: Center(
-                          child: ValueListenableBuilder<
-                            Set<GamepadHintButtonGlitch>
-                          >(
-                            valueListenable: GamepadGlitch.pressedGlyphs,
-                            builder: (context, pressed, _) =>
-                                GamepadHintBarGlitch(
-                                  hints: gamepadHintsGlitch(
-                                    _location,
-                                    ko: ko,
-                                  ),
-                                  pressed: pressed,
-                                ),
-                          ),
-                        ),
-                      ),
                     ValueListenableBuilder<GamepadPointerStateGlitch>(
                       valueListenable: GamepadGlitch.pointer.state,
                       builder: (context, pointer, _) {
@@ -352,232 +277,6 @@ class _FocusRingPainter extends CustomPainter {
       oldDelegate.rect != rect ||
       oldDelegate.accent != accent ||
       oldDelegate.pulse != pulse;
-}
-
-/// Bottom hint bar: one chip per button, highlighted while pressed.
-class GamepadHintBarGlitch extends StatelessWidget {
-  const GamepadHintBarGlitch({
-    super.key,
-    required this.hints,
-    required this.pressed,
-  });
-
-  final List<GamepadHintGlitch> hints;
-  final Set<GamepadHintButtonGlitch> pressed;
-
-  static bool isActive(
-    GamepadHintButtonGlitch glyph,
-    Set<GamepadHintButtonGlitch> pressed,
-  ) =>
-      pressed.contains(glyph) ||
-      (glyph == GamepadHintButtonGlitch.leftStick &&
-          pressed.contains(GamepadHintButtonGlitch.rightStick));
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: scheme.surface.withValues(alpha: 0.88),
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(
-          color: scheme.outlineVariant.withValues(alpha: 0.55),
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.35),
-            blurRadius: 16,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (var i = 0; i < hints.length; i++) ...[
-              if (i > 0) const SizedBox(width: 12),
-              _HintChipGlitch(
-                hint: hints[i],
-                active: isActive(hints[i].glyph, pressed),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _HintChipGlitch extends StatelessWidget {
-  const _HintChipGlitch({required this.hint, required this.active});
-
-  final GamepadHintGlitch hint;
-  final bool active;
-
-  static String glyphLabel(GamepadHintButtonGlitch glyph) => switch (glyph) {
-    GamepadHintButtonGlitch.dpad => 'D-PAD',
-    GamepadHintButtonGlitch.a => 'A',
-    GamepadHintButtonGlitch.b => 'B',
-    GamepadHintButtonGlitch.start => 'START',
-    GamepadHintButtonGlitch.leftStick => 'L/R',
-    GamepadHintButtonGlitch.rightStick => 'R',
-    GamepadHintButtonGlitch.l3 => 'L3',
-    GamepadHintButtonGlitch.r3 => 'R3',
-  };
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final fg = active ? scheme.onPrimary : scheme.onSurfaceVariant;
-    return AnimatedScale(
-      scale: active ? 0.94 : 1,
-      duration: const Duration(milliseconds: 90),
-      curve: Curves.easeOut,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          AnimatedContainer(
-            duration: const Duration(milliseconds: 90),
-            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-            decoration: BoxDecoration(
-              color: active
-                  ? scheme.primary
-                  : scheme.surfaceContainerHighest.withValues(alpha: 0.9),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(
-                color: active
-                    ? scheme.primary
-                    : scheme.outlineVariant.withValues(alpha: 0.7),
-              ),
-            ),
-            child: Text(
-              glyphLabel(hint.glyph),
-              style: TextStyle(
-                color: fg,
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-                height: 1.1,
-                letterSpacing: 0.2,
-              ),
-            ),
-          ),
-          const SizedBox(width: 5),
-          Text(
-            hint.label,
-            style: TextStyle(
-              color: active ? scheme.primary : scheme.onSurface,
-              fontSize: 12,
-              fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-              height: 1.1,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Detail card for the focused item: thumbnail, title and info lines.
-class GamepadDetailPanelGlitch extends StatelessWidget {
-  const GamepadDetailPanelGlitch({super.key, required this.detail});
-
-  final GamepadItemDetailGlitch detail;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final image = detail.image;
-    return Container(
-      width: 340,
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: scheme.surface.withValues(alpha: 0.94),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: scheme.outlineVariant.withValues(alpha: 0.6),
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.4),
-            blurRadius: 20,
-            offset: const Offset(0, 6),
-          ),
-        ],
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (image != null) ...[
-            ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: Image(
-                image: image,
-                width: 72,
-                height: 108,
-                fit: BoxFit.cover,
-                gaplessPlayback: true,
-                errorBuilder: (_, _, _) => Container(
-                  width: 72,
-                  height: 108,
-                  color: scheme.surfaceContainerHighest,
-                  child: Icon(
-                    Icons.image_not_supported_outlined,
-                    color: scheme.onSurfaceVariant,
-                    size: 24,
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 12),
-          ],
-          Expanded(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  detail.title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
-                    color: scheme.onSurface,
-                  ),
-                ),
-                if ((detail.subtitle ?? '').isNotEmpty) ...[
-                  const SizedBox(height: 2),
-                  Text(
-                    detail.subtitle!,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: scheme.primary,
-                    ),
-                  ),
-                ],
-                for (final line in detail.lines.take(3)) ...[
-                  const SizedBox(height: 3),
-                  Text(
-                    line,
-                    maxLines: line == detail.lines.last ? 2 : 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                      height: 1.25,
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 }
 
 /// The virtual mouse cursor (arrow) with a click ring.

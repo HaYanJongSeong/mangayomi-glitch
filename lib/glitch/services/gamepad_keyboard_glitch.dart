@@ -24,9 +24,6 @@ import 'package:mangayomi/glitch/services/gamepad_pointer_glitch.dart';
 import 'package:mangayomi/utils/log/logger.dart';
 import 'package:window_manager/window_manager.dart';
 
-/// On-screen button glyphs the pad UI highlights while pressed.
-enum GamepadHintButtonGlitch { dpad, a, b, start, leftStick, rightStick, l3, r3 }
-
 // Diagnostics are always written to the app log (visible when "Enable logs"
 // is on in settings) and printed to the terminal in debug builds or when
 // `MANGAYOMI_GAMEPAD_LOG=1` is set in the environment of a release build.
@@ -288,12 +285,8 @@ class GamepadGlitch with WindowListener {
   final GamepadKeyInjectorGlitch injector;
   final Duration scanInterval = const Duration(seconds: 2);
 
-  /// Whether at least one gamepad reader is attached (pad UI visibility).
+  /// Whether at least one gamepad reader is attached (overlay visibility).
   static final ValueNotifier<bool> connected = ValueNotifier<bool>(false);
-
-  /// Glyphs currently pressed, for the hint bar's input feedback.
-  static final ValueNotifier<Set<GamepadHintButtonGlitch>> pressedGlyphs =
-      ValueNotifier<Set<GamepadHintButtonGlitch>>(const {});
 
   /// Virtual mouse pointer driven by the analog sticks (R3 left click,
   /// L3 right click).
@@ -329,7 +322,6 @@ class GamepadGlitch with WindowListener {
     // keyboard focus. Only a minimized window ignores input, so a hidden app
     // never navigates or toggles playback by itself.
     windowManager.addListener(this);
-    pointer.state.addListener(_syncGlyphs);
     pointer.setEnabled(true);
     gamepadLogGlitch(
       'adapter starting (diagnostics=${gamepadDiagnosticsVerboseGlitch ? 1 : 0})',
@@ -361,7 +353,6 @@ class GamepadGlitch with WindowListener {
     _windowMinimized = true;
     injector.releaseAll();
     pointer.setEnabled(false);
-    _syncGlyphs();
   }
 
   @override
@@ -374,36 +365,6 @@ class GamepadGlitch with WindowListener {
   void _updateConnected() {
     final value = _readers.isNotEmpty;
     if (connected.value != value) connected.value = value;
-  }
-
-  void _syncGlyphs() {
-    final glyphs = <GamepadHintButtonGlitch>{};
-    for (final control in injector.pressedControls) {
-      switch (control) {
-        case GamepadControlGlitch.up ||
-            GamepadControlGlitch.down ||
-            GamepadControlGlitch.left ||
-            GamepadControlGlitch.right:
-          glyphs.add(GamepadHintButtonGlitch.dpad);
-        case GamepadControlGlitch.confirm:
-          glyphs.add(GamepadHintButtonGlitch.a);
-        case GamepadControlGlitch.back:
-          glyphs.add(GamepadHintButtonGlitch.b);
-        case GamepadControlGlitch.playPause:
-          glyphs.add(GamepadHintButtonGlitch.start);
-      }
-    }
-    final p = pointer.state.value;
-    if (p.leftStickActive) glyphs.add(GamepadHintButtonGlitch.leftStick);
-    if (p.rightStickActive) glyphs.add(GamepadHintButtonGlitch.rightStick);
-    // R3 is the primary (left) click, L3 the secondary (right) click.
-    if (p.leftPressed) glyphs.add(GamepadHintButtonGlitch.r3);
-    if (p.rightPressed) glyphs.add(GamepadHintButtonGlitch.l3);
-    final current = pressedGlyphs.value;
-    if (current.length == glyphs.length && current.containsAll(glyphs)) {
-      return;
-    }
-    pressedGlyphs.value = Set<GamepadHintButtonGlitch>.unmodifiable(glyphs);
   }
 
   void _scan() {
@@ -570,7 +531,6 @@ class GamepadGlitch with WindowListener {
       gamepadLogGlitch('control ${control.name} ${isPressed ? "press" : "release"}');
     }
     injector.handleControl(control, isPressed);
-    _syncGlyphs();
   }
 
   void _onReaderExit(String path, _ReaderHandleGlitch handle) {
@@ -579,7 +539,6 @@ class GamepadGlitch with WindowListener {
     handle.close();
     injector.releaseAll();
     pointer.releaseAll();
-    _syncGlyphs();
     _updateConnected();
     gamepadLogGlitch('detached ${path.split('/').last}');
   }
@@ -590,7 +549,6 @@ class GamepadGlitch with WindowListener {
     handle.close();
     injector.releaseAll();
     pointer.releaseAll();
-    _syncGlyphs();
     _updateConnected();
   }
 
@@ -605,13 +563,9 @@ class GamepadGlitch with WindowListener {
     }
     _readers.clear();
     _opening.clear();
-    pointer.state.removeListener(_syncGlyphs);
     pointer.releaseAll();
     injector.dispose();
     _updateConnected();
-    if (pressedGlyphs.value.isNotEmpty) {
-      pressedGlyphs.value = const <GamepadHintButtonGlitch>{};
-    }
     if (identical(_instance, this)) _instance = null;
   }
 }

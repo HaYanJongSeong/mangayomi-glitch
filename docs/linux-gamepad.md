@@ -1,12 +1,14 @@
-# Linux gamepad support (in-app evdev) and pad UI
+# Linux gamepad support (in-app evdev)
 
 Mangayomi Glitch can be driven with a gamepad on Linux without Steam Input,
 `xboxdrv`, `antimicrox` or any other OS-level key remapper: the app reads the
 kernel evdev gamepad itself and injects the same logical keys a keyboard/remote
 sends into Flutter's global key pipeline. Existing focus traversal, buttons,
 dialogs, readers, the player and the TV screens therefore respond unchanged.
-On top of that, a pad-optimised UI layer (hint bar, strong focus highlight,
-item detail panel, virtual mouse cursor) appears while a gamepad is connected.
+While a gamepad is connected the app adds only a strong focus highlight
+(glow outline around the focused widget) and the virtual mouse cursor; the
+app's own UI is otherwise unchanged (no hint bar, button chips or detail
+card).
 
 ## Controls
 
@@ -79,8 +81,8 @@ used). Steam Input is not required.
   (the same path a native key takes). Injected events use their own physical
   key ids (`0x0067616d....`), so a held physical arrow and a gamepad arrow do
   not overwrite or release each other. `GamepadGlitch` rescans `/dev/input`
-  every 2 s for hotplug, keeps one reader isolate per device, exposes
-  `connected` / `pressedGlyphs` notifiers for the UI, and releases held keys
+  every 2 s for hotplug, keeps one reader isolate per device, exposes the
+  `connected` notifier for the overlay, and releases held keys
   and pointer buttons when a device disappears.
 * `lib/glitch/services/gamepad_pointer_glitch.dart` — the virtual mouse:
   integrates stick deflection into a cursor position, dispatches
@@ -92,11 +94,6 @@ used). Steam Input is not required.
   * `gamepad_ui_overlay_glitch.dart` — `GamepadUiOverlayGlitch` sits above
     every screen (wired in `main.dart` on Linux) and draws, only while a
     gamepad is connected:
-    * **button hint bar** — per-screen hints from `gamepad_hints_glitch.dart`
-      (player: seek/volume, select, back, play/pause, cursor, clicks; reader:
-      previous/next page, select, back, cursor, clicks; other screens: move,
-      select, back, cursor, clicks). The chip of a pressed button lights up
-      (input feedback).
     * **strong focus highlight** — a glowing accent outline (3 px ring +
       blurred glow + subtle white inner line) around the focused widget's
       render box, with a short pop-in and a gentle pulse. Covers also keep
@@ -104,17 +101,12 @@ used). Steam Input is not required.
     * **scroll-focus sync** — when the focused widget is outside its
       scrollable's viewport, `Scrollable.ensureVisible` scrolls just enough to
       reveal it (no movement when already visible).
-    * **selected item detail panel** — title, thumbnail and info lines for the
-      focused item. Items publish details with `GamepadDetailScopeGlitch`
-      (library grid/list, history rows, global search cards); the overlay
-      walks up from the focused widget's element to the nearest scope.
     * **virtual cursor** — an arrow at the pointer position with a click ring.
-  * `gamepad_ui_settings_glitch.dart` — persisted toggles
-    (`glitch_gamepad_ui.json`): hint bar, strong focus highlight, detail
-    panel. Defaults are on. The hint bar only appears while connected,
-    whatever the toggle says.
-  * `gamepad_ui_tiles_glitch.dart` — Glitch › Gamepad settings section with
-    connection status and the three toggles.
+  * Earlier builds also drew a per-screen button hint bar, pressed-button
+    chips, a selected-item detail card and a Glitch › Gamepad settings section
+    (`glitch_gamepad_ui.json`). Those were removed after user feedback: only
+    the focus highlight and virtual cursor stay so the app's original UI is
+    shown. The settings file is no longer read or backed up.
 * `lib/glitch/modules/main_view/post_launch_glitch.dart` starts the adapter
   once after the first frame; `lib/main.dart` wires the Back handler and the
   pad UI overlay into the desktop builder.

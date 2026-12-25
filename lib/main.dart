@@ -537,10 +537,10 @@ class _MyAppState extends ConsumerState<MyApp>
             !Platform.isLinux &&
             ref.watch(appLockEnabledStateProvider) &&
             !ref.watch(appUnlockedStateProvider);
-        // GLITCH: pad-optimised UI (hint bar, focus highlight, detail panel,
-        // virtual cursor) above every screen while a gamepad is connected.
+        // GLITCH: pad focus highlight + virtual cursor above every screen
+        // while a gamepad is connected. The app's own UI stays untouched.
         final withPadUi = Platform.isLinux
-            ? GamepadUiOverlayGlitch(router: router, child: withBackHandler)
+            ? GamepadUiOverlayGlitch(child: withBackHandler)
             : withBackHandler;
         return AppLayers(
           app: withPadUi,
