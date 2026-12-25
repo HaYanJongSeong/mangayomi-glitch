@@ -301,6 +301,11 @@ class GlitchSettingsScreen extends StatelessWidget {
               onTap: () => context.push('/glitchAiApi'),
             ),
             ListTileWidget(
+              title: ko ? 'Xbox 로컬 AI' : 'Xbox local AI',
+              icon: Symbols.dns_rounded,
+              onTap: () => context.push('/glitchXboxAi'),
+            ),
+            ListTileWidget(
               title: ko ? '모델 설정' : 'Model settings',
               icon: Symbols.deployed_code_rounded,
               onTap: () => context.push('/glitchModels'),

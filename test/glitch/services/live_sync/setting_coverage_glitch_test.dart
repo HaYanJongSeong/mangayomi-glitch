@@ -46,6 +46,7 @@ const _synced = <String, Object>{
     'client.page_translate_options',
   ],
   'glitch_ai_api.json': ['client.ai_api'],
+  'glitch_xbox_ai.json': _device,
   'glitch_reader_keys.json': ['reader_keys'],
   'glitch_novel_defaults.json': [
     'novel_defaults',
@@ -95,6 +96,7 @@ const _notBackedUp = <String, String>{
   'glitch_cast_remote.json': 'input of this device',
   'glitch_downloads_paused': 'running state',
   'glitch_webview_agent': 'cache',
+  'glitch_xbox_ai_embeddings.json': 'cache',
   'glitch_download_translate_': 'temporary folder',
   'glitch_manga_upscale_overrides': 'folder, backed up per title',
   'glitch_page_translate_overrides': 'folder, backed up per title',

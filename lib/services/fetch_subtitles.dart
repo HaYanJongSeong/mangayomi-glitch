@@ -7,9 +7,13 @@ import 'package:mangayomi/utils/error_toast.dart';
 Future<List<ImdbTitle>> fetchImdbTitles(String query) async {
   final http = MClient.init(reqcopyWith: {'useDartHttpClient': true});
   try {
-    final url = "https://api.imdbapi.dev/search/titles?query=$query";
+    // The query carries Korean titles and release tags: encode it instead of
+    // pasting it into the URL (spaces and '#' used to break the request).
+    final url = Uri.https('api.imdbapi.dev', '/search/titles', {
+      'query': query,
+    });
     final res = await http.get(
-      Uri.parse(url),
+      url,
       headers: {
         "Accept": "application/json",
         "User-Agent": metadataApiUserAgent,

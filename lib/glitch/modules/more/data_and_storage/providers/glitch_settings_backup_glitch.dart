@@ -37,6 +37,7 @@ const glitchBackupFilesGlitch = [
   'glitch_cast_assistant',
   'glitch_page_translate',
   'glitch_ai_api.json',
+  'glitch_xbox_ai.json',
   'glitch_reader_keys.json',
   'glitch_novel_defaults.json',
   'glitch_extension_reading.json',

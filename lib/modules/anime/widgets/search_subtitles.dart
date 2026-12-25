@@ -10,6 +10,7 @@ import 'package:mangayomi/modules/widgets/custom_extended_image_provider.dart';
 import 'package:mangayomi/modules/widgets/error_state.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:mangayomi/providers/storage_provider.dart';
+import 'package:mangayomi/glitch/services/subtitle_match_glitch.dart';
 import 'package:mangayomi/services/fetch_subtitles.dart';
 import 'package:mangayomi/services/http/m_client.dart';
 import 'package:mangayomi/services/http/rhttp/src/model/settings.dart';
@@ -61,22 +62,25 @@ class _SubtitlesWidgetSearchState extends ConsumerState<SubtitlesWidgetSearch> {
     if (mounted) setState(() => _isLoading = false);
   }
 
-  /// Searches the titles again, from the field.
+  /// Searches the titles again, from the field. The candidates come from
+  /// imdbapi.dev when it answers, otherwise from Anissia + OpenSubtitles, and
+  /// are re-ranked by similarity to the typed title when Xbox AI is enabled.
   Future<void> _search() => _run(() async {
     subtitles = null;
     episodes = null;
-    titles = await fetchImdbTitles(_controller.text.trim());
+    titles = await searchSubtitleTitlesGlitch(_controller.text.trim());
   });
 
   /// Goes down a level: a title's episodes (or its subtitles when it has
   /// none), an episode's subtitles.
   Future<void> _open(int index) => _run(() async {
     if (episodes != null) {
-      subtitles = await fetchImdbSubtitles(episodes![index].id);
+      subtitles = await fetchSubtitleFilesGlitch(episodes![index].id);
     } else {
-      episodes = await fetchImdbEpisodes(titles[index].id);
+      final title = titles[index];
+      episodes = await fetchSubtitleEpisodesGlitch(title.id);
       if (episodes == null || episodes!.isEmpty) {
-        subtitles = await fetchImdbSubtitles(titles[index].id);
+        subtitles = await fetchSubtitleFilesGlitch(title.id);
       }
     }
   });
@@ -200,6 +204,9 @@ class _SubtitlesWidgetSearchState extends ConsumerState<SubtitlesWidgetSearch> {
     final tokens = context.shiori;
     final years = [title.startYear, title.endYear].whereType<int>().join(' – ');
     final meta = [
+      if (title.originalTitle != null &&
+          title.originalTitle != title.primaryTitle)
+        title.originalTitle!,
       if (title.aggregateRating != null)
         '★ ${title.aggregateRating!.toStringAsFixed(1)}${title.voteCount == null ? '' : ' (${title.voteCount})'}',
       if (years.isNotEmpty) years,

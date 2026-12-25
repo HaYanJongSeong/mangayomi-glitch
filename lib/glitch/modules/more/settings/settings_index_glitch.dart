@@ -20,6 +20,10 @@ final settingsIndexGlitch = <SettingsEntry>[
     ('글리치', 'Glitch', '/glitch'),
     ('글리치 어시스턴트', 'Glitch Assistant', '/glitchAssistant'),
     ('AI API', 'AI API', '/glitchAiApi'),
+    ('Xbox 로컬 AI', 'Xbox local AI', '/glitchXboxAi'),
+    ('자막 재정렬', 'Subtitle rerank', '/glitchXboxAi'),
+    ('리랭크 모델', 'Rerank model', '/glitchXboxAi'),
+    ('임베딩 모델', 'Embedding model', '/glitchXboxAi'),
     ('서버 주소', 'Server address', '/glitchAiApi'),
     ('API 키', 'API key', '/glitchAiApi'),
     ('모델', 'Model', '/glitchAiApi'),
@@ -127,6 +131,7 @@ final settingsIndexGlitch = <SettingsEntry>[
         return switch (row.$3) {
           '/glitchAssistant' => ko ? '글리치 어시스턴트' : 'Glitch Assistant',
           '/glitchAiApi' => ko ? '글리치 › AI API' : 'Glitch › AI API',
+          '/glitchXboxAi' => ko ? '글리치 › Xbox 로컬 AI' : 'Glitch › Xbox local AI',
           '/glitchModels' => ko ? '글리치 › 모델 설정' : 'Glitch › Model settings',
           '/glitchLiveSync' => ko ? '라이브싱크' : 'Live Sync',
           final id when _sections.containsKey(id) =>
