@@ -18,6 +18,7 @@ import 'package:mangayomi/glitch/modules/manga/download/providers/downloads_glit
 import 'package:mangayomi/glitch/services/http/sni_fragment_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/modules/widgets/image_cache_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/modules/widgets/back_key_up_glitch.dart'; // GLITCH
+import 'package:mangayomi/glitch/modules/widgets/gamepad_back_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/modules/widgets/text_field_focus_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/modules/widgets/system_bars_glitch.dart'; // GLITCH
 import 'dart:async';
@@ -513,7 +514,21 @@ class _MyAppState extends ConsumerState<MyApp>
           child: BotToastInit()(context, scaledChild),
         );
         final withBackHandler = !isMobile
-            ? _MouseBackButtonHandler(router: router, child: base)
+            ? _MouseBackButtonHandler(
+                router: router,
+                // GLITCH: gamepad B (injected as gameButtonB) goes back like
+                // the mouse back button, when no inner widget consumed it.
+                child: Platform.isLinux
+                    ? GamepadBackGlitch(
+                        onBack: () {
+                          if (!router.canPop()) return false;
+                          router.pop();
+                          return true;
+                        },
+                        child: base,
+                      )
+                    : base,
+              )
             : base;
 
         final locked =
