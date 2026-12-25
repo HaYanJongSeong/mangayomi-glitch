@@ -13,6 +13,7 @@ import 'package:mangayomi/glitch/providers/skip_chapter_page_glitch.dart';
 import 'package:mangayomi/glitch/services/custom_fonts_glitch.dart';
 import 'package:mangayomi/glitch/services/desktop_update_glitch.dart';
 import 'package:mangayomi/glitch/services/gamepad_keyboard_glitch.dart';
+import 'package:mangayomi/glitch/services/external_mpv_glitch.dart';
 import 'package:mangayomi/glitch/services/http/cloudflare_headers_glitch.dart';
 import 'package:mangayomi/glitch/services/novel_defaults_glitch.dart';
 import 'package:mangayomi/glitch/services/page_turn_glitch.dart';
@@ -22,6 +23,7 @@ import 'package:mangayomi/services/isolate_service.dart';
 void postLaunchGlitch() {
   WidgetsBinding.instance.addPostFrameCallback((_) {
     GamepadGlitch.start(); // GLITCH: Linux gamepad → app-wide key navigation
+    unawaited(ExternalPlayerSettingsGlitch.load()); // GLITCH: external mpv (MAKO/lsfg)
     unawaited(acknowledgeDesktopUpdateGlitch());
     unawaited(getIsolateService.warmUpGlitch());
     unawaited(NovelDefaultsGlitch.load());

@@ -7,6 +7,8 @@ import 'package:mangayomi/glitch/providers/always_show_bars_glitch.dart'; // GLI
 import 'package:mangayomi/glitch/modules/anime/utils/playback_network_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/modules/anime/utils/up_next_prefetch_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/services/media_remote_glitch.dart'; // GLITCH
+import 'package:mangayomi/glitch/modules/anime/utils/external_mpv_playback_glitch.dart'; // GLITCH
+import 'package:mangayomi/glitch/services/external_mpv_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/modules/widgets/cast_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/services/cast/controller_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/modules/anime/utils/always_on_top_glitch.dart'; // GLITCH
@@ -531,6 +533,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
   bool _hasOpeningSkip = false;
   bool _hasEndingSkip = false;
   late final VideoEnhanceRuntimeGlitch _videoEnhanceGlitch; // GLITCH
+  final _externalMpvGlitch = ExternalMpvPlaybackGlitch(); // GLITCH
   late final ExternalDisplayGlitch _displayGlitch; // GLITCH
   late final MediaRemoteGlitch _mediaRemoteGlitch; // GLITCH
 
@@ -858,6 +861,24 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
     );
     if (!mounted || _routeExitInProgress) return;
 
+    // GLITCH: external mpv (Vulkan + MAKO/lsfg) when selected in settings.
+    if (ExternalPlayerSettingsGlitch.mode.value != ExternalPlayerModeGlitch.off &&
+        !widget.isTorrent &&
+        await _externalMpvGlitch.openEpisode(
+          resource: resource,
+          headers: () => applyPlayerExitGlitch(_player, prefs.headers, mihon: _mihonRootsGlitch != null),
+          start: start,
+          onPosition: (p) => mounted ? _currentPosition.value = p : null,
+          onExit: (p) {
+            if (!mounted) return;
+            _currentPosition.value = p;
+            _setCurrentPosition(true);
+          },
+        )) {
+      subtitleStartupGlitch.opening = false;
+      return;
+    }
+
     await _player.open(
       playbackMedia(
         resource, // GLITCH
@@ -924,6 +945,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
   @override
   void dispose() {
     _upNextPrefetchGlitch.close(); // GLITCH
+    unawaited(_externalMpvGlitch.close()); // GLITCH
     stopPlaybackPrefetchGlitch(_player); // GLITCH
     final displayCleanupGlitch = _displayGlitch.close(); // GLITCH
     _castControllerGlitch.stopOwner(_castOwnerGlitch); // GLITCH

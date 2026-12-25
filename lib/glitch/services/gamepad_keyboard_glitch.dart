@@ -17,9 +17,29 @@ import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart'
+    show FocusManager, FocusNode, FocusScopeNode;
 import 'package:mangayomi/glitch/services/gamepad_evdev_glitch.dart';
+import 'package:mangayomi/glitch/services/gamepad_pointer_glitch.dart';
 import 'package:mangayomi/utils/log/logger.dart';
 import 'package:window_manager/window_manager.dart';
+
+/// On-screen button glyphs the pad UI highlights while pressed.
+enum GamepadHintButtonGlitch { dpad, a, b, start, leftStick, rightStick, l3, r3 }
+
+// Diagnostics are always written to the app log (visible when "Enable logs"
+// is on in settings) and printed to the terminal in debug builds or when
+// `MANGAYOMI_GAMEPAD_LOG=1` is set in the environment of a release build.
+// Unit tests run in debug mode but do not need the stdout copy.
+bool get gamepadDiagnosticsVerboseGlitch =>
+    Platform.environment['MANGAYOMI_GAMEPAD_LOG'] == '1' ||
+    (kDebugMode && Platform.environment['FLUTTER_TEST'] != 'true');
+
+void gamepadLogGlitch(String message) {
+  final line = '[gamepad] $message';
+  AppLogger.log(line);
+  if (gamepadDiagnosticsVerboseGlitch) debugPrint(line);
+}
 
 /// Logical key each gamepad control presses.
 const gamepadLogicalKeysGlitch = <GamepadControlGlitch, LogicalKeyboardKey>{
@@ -65,6 +85,33 @@ bool injectGamepadKeyEventGlitch(KeyEvent event) {
   if (handler == null) return false;
   // ignore: deprecated_member_use
   return handler(KeyMessage(<KeyEvent>[event], null));
+}
+
+/// Gives the gamepad a starting point on desktop screens that never requested
+/// focus: when only a focus scope is focused (no widget inside it), the first
+/// direction press focuses the first focusable widget so later presses
+/// traverse normally. Returns true when focus was moved.
+bool focusFirstWidgetForGamepadGlitch() {
+  final manager = FocusManager.instance;
+  final current = manager.primaryFocus;
+  if (current is! FocusScopeNode) return false;
+  final seen = <FocusNode>{};
+  // Prefer the scope that currently owns focus (the visible route); fall back
+  // to the root scope for screens whose scope has no focusable child yet.
+  for (final scope in [current, manager.rootScope]) {
+    for (final node in scope.traversalDescendants) {
+      if (!seen.add(node)) continue;
+      if (node is FocusScopeNode ||
+          node.context == null ||
+          node.skipTraversal ||
+          !node.canRequestFocus) {
+        continue;
+      }
+      node.requestFocus();
+      return true;
+    }
+  }
+  return false;
 }
 
 enum _KeyEdge { down, repeat, up }
@@ -168,8 +215,33 @@ class GamepadKeyInjectorGlitch {
         timeStamp: timeStamp,
       ),
     };
-    dispatch(event);
+    final handled = dispatch(event);
+    if (gamepadDiagnosticsVerboseGlitch && edge != _KeyEdge.repeat) {
+      final focus = FocusManager.instance.primaryFocus;
+      gamepadLogGlitch(
+        'inject ${control.name} ${edge.name} -> ${logical.keyLabel} '
+        'handled=$handled focus=${focus?.debugLabel ?? focus?.runtimeType}',
+      );
+    }
+    if (!handled &&
+        edge == _KeyEdge.down &&
+        _isDirection(control) &&
+        focusFirstWidgetForGamepadGlitch()) {
+      gamepadLogGlitch(
+        'no focused widget: moved focus to '
+        '${FocusManager.instance.primaryFocus?.debugLabel ?? FocusManager.instance.primaryFocus?.runtimeType}',
+      );
+    }
   }
+
+  static bool _isDirection(GamepadControlGlitch control) =>
+      switch (control) {
+        GamepadControlGlitch.up ||
+        GamepadControlGlitch.down ||
+        GamepadControlGlitch.left ||
+        GamepadControlGlitch.right => true,
+        _ => false,
+      };
 }
 
 class _ReaderHandleGlitch {
@@ -215,13 +287,24 @@ class GamepadGlitch with WindowListener {
 
   final GamepadKeyInjectorGlitch injector;
   final Duration scanInterval = const Duration(seconds: 2);
+
+  /// Whether at least one gamepad reader is attached (pad UI visibility).
+  static final ValueNotifier<bool> connected = ValueNotifier<bool>(false);
+
+  /// Glyphs currently pressed, for the hint bar's input feedback.
+  static final ValueNotifier<Set<GamepadHintButtonGlitch>> pressedGlyphs =
+      ValueNotifier<Set<GamepadHintButtonGlitch>>(const {});
+
+  /// Virtual mouse pointer driven by the analog sticks (R3 left click,
+  /// L3 right click).
+  static final GamepadPointerGlitch pointer = GamepadPointerGlitch();
+
   final Map<String, _ReaderHandleGlitch> _readers =
       <String, _ReaderHandleGlitch>{};
   final Set<String> _opening = <String>{};
   final Set<String> _unreadable = <String>{};
   Timer? _scanTimer;
   bool _disposed = false;
-  bool _windowFocused = true;
 
   /// Event device paths currently being read (for diagnostics/tests).
   Iterable<String> get readerPaths => _readers.keys;
@@ -236,29 +319,104 @@ class GamepadGlitch with WindowListener {
     return adapter;
   }
 
+  String? _lastFound;
+  int _minimizedDropped = 0;
+  bool _windowMinimized = false;
+
   void _start() {
-    // Like a real keyboard, gamepad keys only act while the window is focused;
-    // losing focus also lifts anything held so no arrow stays stuck down.
+    // Like a remote control, the gamepad drives the app whenever it is on
+    // screen, even if another window (chat, browser, ...) currently owns the
+    // keyboard focus. Only a minimized window ignores input, so a hidden app
+    // never navigates or toggles playback by itself.
     windowManager.addListener(this);
-    windowManager.isFocused().then((focused) {
-      if (!_disposed) _windowFocused = focused;
-    }, onError: (Object _) {});
+    pointer.state.addListener(_syncGlyphs);
+    pointer.setEnabled(true);
+    gamepadLogGlitch(
+      'adapter starting (diagnostics=${gamepadDiagnosticsVerboseGlitch ? 1 : 0})',
+    );
+    windowManager.isMinimized().then((minimized) {
+      if (_disposed) return;
+      gamepadLogGlitch('initial window minimized=$minimized');
+      _windowMinimized = minimized;
+    }, onError: (Object error) {
+      gamepadLogGlitch('initial isMinimized failed: $error (assuming shown)');
+    });
     _scanTimer = Timer.periodic(scanInterval, (_) => _scan());
     _scan();
   }
 
   @override
-  void onWindowFocus() => _windowFocused = true;
+  void onWindowFocus() {
+    gamepadLogGlitch('window focus event (focused=true)');
+  }
 
   @override
   void onWindowBlur() {
-    _windowFocused = false;
+    gamepadLogGlitch('window focus event (focused=false; input stays active)');
+  }
+
+  @override
+  void onWindowMinimize() {
+    gamepadLogGlitch('window minimized (input paused)');
+    _windowMinimized = true;
     injector.releaseAll();
+    pointer.setEnabled(false);
+    _syncGlyphs();
+  }
+
+  @override
+  void onWindowRestore() {
+    gamepadLogGlitch('window restored (input resumed)');
+    _windowMinimized = false;
+    pointer.setEnabled(true);
+  }
+
+  void _updateConnected() {
+    final value = _readers.isNotEmpty;
+    if (connected.value != value) connected.value = value;
+  }
+
+  void _syncGlyphs() {
+    final glyphs = <GamepadHintButtonGlitch>{};
+    for (final control in injector.pressedControls) {
+      switch (control) {
+        case GamepadControlGlitch.up ||
+            GamepadControlGlitch.down ||
+            GamepadControlGlitch.left ||
+            GamepadControlGlitch.right:
+          glyphs.add(GamepadHintButtonGlitch.dpad);
+        case GamepadControlGlitch.confirm:
+          glyphs.add(GamepadHintButtonGlitch.a);
+        case GamepadControlGlitch.back:
+          glyphs.add(GamepadHintButtonGlitch.b);
+        case GamepadControlGlitch.playPause:
+          glyphs.add(GamepadHintButtonGlitch.start);
+      }
+    }
+    final p = pointer.state.value;
+    if (p.leftStickActive) glyphs.add(GamepadHintButtonGlitch.leftStick);
+    if (p.rightStickActive) glyphs.add(GamepadHintButtonGlitch.rightStick);
+    // R3 is the primary (left) click, L3 the secondary (right) click.
+    if (p.leftPressed) glyphs.add(GamepadHintButtonGlitch.r3);
+    if (p.rightPressed) glyphs.add(GamepadHintButtonGlitch.l3);
+    final current = pressedGlyphs.value;
+    if (current.length == glyphs.length && current.containsAll(glyphs)) {
+      return;
+    }
+    pressedGlyphs.value = Set<GamepadHintButtonGlitch>.unmodifiable(glyphs);
   }
 
   void _scan() {
     if (_disposed) return;
     final found = GamepadEvdevScannerGlitch.scan();
+    final foundKey = found.join(',');
+    if (foundKey != _lastFound) {
+      _lastFound = foundKey;
+      final names = found
+          .map((p) => '${p.split('/').last}(${GamepadEvdevScannerGlitch.nameOf(p) ?? '?'})')
+          .join(', ');
+      gamepadLogGlitch('scan found ${found.length}: $names');
+    }
     for (final path in _readers.keys.toList()) {
       if (!found.contains(path)) _drop(path);
     }
@@ -270,9 +428,7 @@ class GamepadGlitch with WindowListener {
       // instead of spawning an isolate that immediately exits, every rescan.
       if (!_canOpen(path)) {
         if (_unreadable.add(path)) {
-          AppLogger.log(
-            '[gamepad] $path is not readable (no seat ACL?); skipping',
-          );
+          gamepadLogGlitch('$path is not readable (no seat ACL?); skipping');
         }
         continue;
       }
@@ -301,6 +457,7 @@ class GamepadGlitch with WindowListener {
         eventPath: path,
         sendPort: events.sendPort,
         onExit: exits.sendPort,
+        onError: exits.sendPort,
       );
       if (_disposed || !_opening.remove(path)) {
         isolate.kill(priority: Isolate.immediate);
@@ -311,26 +468,83 @@ class GamepadGlitch with WindowListener {
       final handle = _ReaderHandleGlitch(isolate, events, exits);
       _readers[path] = handle;
       handle.eventsSubscription = events.listen(_onMessage);
-      handle.exitsSubscription = exits.listen(
-        (_) => _onReaderExit(path, handle),
-      );
+      handle.exitsSubscription = exits.listen((message) {
+        if (message is List) {
+          gamepadLogGlitch(
+            'reader error ${path.split('/').last}: ${message.join(' ')}',
+          );
+        }
+        _onReaderExit(path, handle);
+      });
       final name = GamepadEvdevScannerGlitch.nameOf(path) ?? 'gamepad';
-      AppLogger.log('[gamepad] attached "$name" ($path)');
-      if (kDebugMode) debugPrint('[gamepad] attached "$name" ($path)');
+      _updateConnected();
+      gamepadLogGlitch('attached "$name" ($path)');
     } catch (error) {
       _opening.remove(path);
       isolate?.kill(priority: Isolate.immediate);
       events.close();
       exits.close();
-      AppLogger.log(
-        '[gamepad] could not read $path: $error',
-        logLevel: LogLevel.error,
-      );
+      gamepadLogGlitch('could not read $path: $error');
     }
   }
 
   void _onMessage(dynamic message) {
-    if (!_windowFocused) return;
+    // Reader isolate could not open the device: [-2, path, errno]
+    if (message is List && message.length == 3 && message[0] == -2) {
+      gamepadLogGlitch(
+        'reader could not open ${message[1]} (errno=${message[2]})',
+      );
+      return;
+    }
+    // Verbose raw stream from the reader isolate (MANGAYOMI_GAMEPAD_LOG=1):
+    // [-1, path, type, code, value]
+    if (message is List &&
+        message.length == 5 &&
+        message[0] == -1 &&
+        message[2] is int &&
+        message[3] is int &&
+        message[4] is int) {
+      if (gamepadDiagnosticsVerboseGlitch) {
+        final path = message[1] as String;
+        gamepadLogGlitch(
+          'raw ${path.split('/').last} type=${message[2]} '
+          'code=${(message[3] as int).toRadixString(16)} value=${message[4]}',
+        );
+      }
+      return;
+    }
+    // Pointer axis from the reader isolate: [-3, axisIndex, normalisedValue]
+    if (message is List &&
+        message.length == 3 &&
+        message[0] == -3 &&
+        message[1] is int &&
+        message[2] is num) {
+      final index = message[1] as int;
+      if (index < 0 || index >= GamepadPointerAxisGlitch.values.length) return;
+      if (_windowMinimized) return;
+      pointer.handleAxis(
+        GamepadPointerAxisGlitch.values[index],
+        (message[2] as num).toDouble(),
+      );
+      return;
+    }
+    // Pointer stick click: [-4, buttonIndex, pressed]
+    if (message is List &&
+        message.length == 3 &&
+        message[0] == -4 &&
+        message[1] is int &&
+        message[2] is int) {
+      final index = message[1] as int;
+      if (index < 0 || index >= GamepadPointerButtonGlitch.values.length) {
+        return;
+      }
+      if (_windowMinimized) return;
+      pointer.handleButton(
+        GamepadPointerButtonGlitch.values[index],
+        message[2] == 1,
+      );
+      return;
+    }
     if (message is! List || message.length != 2) return;
     final index = message[0];
     final pressed = message[1];
@@ -340,7 +554,23 @@ class GamepadGlitch with WindowListener {
       return;
     }
     if (pressed is! int) return;
-    injector.handleControl(GamepadControlGlitch.values[index], pressed == 1);
+    final control = GamepadControlGlitch.values[index];
+    final isPressed = pressed == 1;
+    if (_windowMinimized) {
+      _minimizedDropped++;
+      if (_minimizedDropped == 1 || _minimizedDropped % 25 == 0) {
+        gamepadLogGlitch(
+          'ignored ${control.name} ${isPressed ? "press" : "release"}: '
+          'window minimized (dropped=$_minimizedDropped)',
+        );
+      }
+      return;
+    }
+    if (gamepadDiagnosticsVerboseGlitch) {
+      gamepadLogGlitch('control ${control.name} ${isPressed ? "press" : "release"}');
+    }
+    injector.handleControl(control, isPressed);
+    _syncGlyphs();
   }
 
   void _onReaderExit(String path, _ReaderHandleGlitch handle) {
@@ -348,7 +578,10 @@ class GamepadGlitch with WindowListener {
     _opening.remove(path);
     handle.close();
     injector.releaseAll();
-    AppLogger.log('[gamepad] detached $path');
+    pointer.releaseAll();
+    _syncGlyphs();
+    _updateConnected();
+    gamepadLogGlitch('detached ${path.split('/').last}');
   }
 
   void _drop(String path) {
@@ -356,6 +589,9 @@ class GamepadGlitch with WindowListener {
     if (handle == null) return;
     handle.close();
     injector.releaseAll();
+    pointer.releaseAll();
+    _syncGlyphs();
+    _updateConnected();
   }
 
   /// Stops reading and releases any held keys (app teardown / tests).
@@ -369,7 +605,13 @@ class GamepadGlitch with WindowListener {
     }
     _readers.clear();
     _opening.clear();
+    pointer.state.removeListener(_syncGlyphs);
+    pointer.releaseAll();
     injector.dispose();
+    _updateConnected();
+    if (pressedGlyphs.value.isNotEmpty) {
+      pressedGlyphs.value = const <GamepadHintButtonGlitch>{};
+    }
     if (identical(_instance, this)) _instance = null;
   }
 }

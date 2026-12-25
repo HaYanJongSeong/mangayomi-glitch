@@ -66,7 +66,8 @@ const frameDoublerLabelGlitch = '@glitchfi';
 String frameDoublerFilterGlitch(
   VideoInterpolationModeGlitch mode,
   double sourceFps,
-) => '$frameDoublerLabelGlitch:${mode.filter!(sourceFps)}';
+  double targetFps,
+) => '$frameDoublerLabelGlitch:${mode.filter!(sourceFps, targetFps)}';
 
 const frameDoublerWatchGlitch = Duration(seconds: 4);
 bool frameDoublerOverloadedGlitch(double dropped, double sourceFps) =>
@@ -308,7 +309,9 @@ class VideoEnhanceRuntimeGlitch {
     required String Function() hwdec,
     bool copyDecoder = false,
     VideoPlatformGlitch? platform,
+    double Function()? displayRefreshRate,
   }) : _platform = platform ?? VideoPlatformGlitch.current,
+       _displayHz = displayRefreshRate ?? displayRefreshRateGlitch,
        _decoder = DecoderOverrideGlitch(hwdec, active: copyDecoder) {
     for (final option in VideoEnhanceGlitch.values) {
       _subs.add(
@@ -326,8 +329,12 @@ class VideoEnhanceRuntimeGlitch {
       AsyncValue<VideoInterpolationModeGlitch> next,
     ) {
       final value = next.asData?.value;
-      if (value != null && value != _interpolation) {
+      if (value != null && value != _wantedInterpolation) {
+        _wantedInterpolation = value;
+        // A new choice retries from the requested level, even after an
+        // automatic downshift on the previous video.
         _interpolation = value;
+        _doublerRefused = null;
         apply();
       }
     }, fireImmediately: true);
@@ -369,9 +376,12 @@ class VideoEnhanceRuntimeGlitch {
   _interpolationSub;
   ProviderSubscription<AsyncValue<VideoUpscaleModeGlitch>>? _modeSub;
   final _wanted = <VideoEnhanceGlitch, bool>{};
+  VideoInterpolationModeGlitch _wantedInterpolation =
+      VideoInterpolationModeGlitch.off;
   VideoInterpolationModeGlitch _interpolation =
       VideoInterpolationModeGlitch.off;
   VideoUpscaleModeGlitch _mode = VideoUpscaleModeGlitch.off;
+  final double Function() _displayHz;
   Future<void> _chain = Future.value();
   final stats = ValueNotifier<VideoStatsGlitch?>(null);
   Timer? _statsTimer;
@@ -469,7 +479,7 @@ class VideoEnhanceRuntimeGlitch {
       final doublerListed = (await _native.getProperty('vf'))
           .contains('glitchfi');
       final mpvInterpolating =
-          doublerListed && sourceFps > 0 && vfFps > sourceFps * 1.5;
+          doublerListed && sourceFps > 0 && vfFps > sourceFps * 1.05;
       final shadersNow = await _native.getProperty('glsl-shaders');
       final width = (await number('video-params/w')).toInt();
       final height = (await number('video-params/h')).toInt();
@@ -574,7 +584,6 @@ class VideoEnhanceRuntimeGlitch {
   );
 
   Future<void> _apply() async {
-    final interpolation = _interpolation;
     final mode = _mode;
     try {
       if (_apple) {
@@ -585,7 +594,7 @@ class VideoEnhanceRuntimeGlitch {
           unawaited(_warnInactiveUpscale(mode));
         }
       }
-      _mpvInterpolation = interpolation.filter != null;
+      _mpvInterpolation = _wantedInterpolation.filter != null;
       unawaited(_syncDoubler());
       if (_mpvInterpolation) await _observeFps();
       await _applyShaders(mode);
@@ -764,8 +773,12 @@ class VideoEnhanceRuntimeGlitch {
 
   Future<void> _applyMpvInterpolation() async {
     final mode = _interpolation;
-    final wanted = _mpvInterpolation && _fps > 0 && mode.filter != null;
-    final spec = wanted ? frameDoublerFilterGlitch(mode, _fps) : '';
+    // Target the display refresh rate; when the source already runs at or
+    // above it there is nothing to interpolate, so the filter stays off.
+    final target = frameInterpolationTargetFpsGlitch(_fps, _displayHz());
+    final wanted =
+        _mpvInterpolation && _fps > 0 && mode.filter != null && target > 0;
+    final spec = wanted ? frameDoublerFilterGlitch(mode, _fps, target) : '';
     if (_doublerAdded && _doublerSpec != spec) {
       try {
         await _native.command([
@@ -815,13 +828,19 @@ class VideoEnhanceRuntimeGlitch {
       _doublerDrops = drops;
       if (!frameDoublerOverloadedGlitch(dropped, _fps)) return;
       final mode = _interpolation;
-      _mpvInterpolation = false;
+      // Step down under load: motion interpolation → frame blending → off.
+      final next = frameInterpolationDownshiftGlitch(mode);
+      _interpolation = next;
       await _syncDoubler();
-      if (_closed || mode.filter == null) return;
+      if (_closed) return;
       botToast(
-        _ko
-            ? '프레임 보간(${mode.title(true)})을 껐습니다. 프레임 손실이 많습니다.'
-            : 'Frame interpolation (${mode.title(false)}) was turned off: too many frames are dropping.',
+        next == VideoInterpolationModeGlitch.off
+            ? (_ko
+                  ? '프레임 보간(${mode.title(true)})을 껐습니다. 프레임 손실이 많습니다.'
+                  : 'Frame interpolation (${mode.title(false)}) was turned off: too many frames are dropping.')
+            : (_ko
+                  ? '부하가 높아 프레임 보간을 ${next.title(true)} 단계로 낮췄습니다.'
+                  : 'Frame interpolation stepped down to ${next.title(false)}: too many frames are dropping.'),
         second: 5,
       );
     } catch (_) {}
@@ -831,7 +850,14 @@ class VideoEnhanceRuntimeGlitch {
     if (_observingFps) return;
     _observingFps = true;
     await _native.observeProperty('container-fps', (value) async {
-      _fps = double.tryParse(value) ?? 0;
+      final parsed = double.tryParse(value) ?? 0;
+      final changed = parsed > 0 && (parsed - _fps).abs() > 0.5;
+      _fps = parsed;
+      if (changed) {
+        // A new video starts from the requested level again.
+        _interpolation = _wantedInterpolation;
+        _doublerRefused = null;
+      }
       if (_mpvInterpolation) unawaited(Future(_syncDoubler));
     });
   }

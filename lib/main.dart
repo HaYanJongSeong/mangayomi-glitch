@@ -19,6 +19,7 @@ import 'package:mangayomi/glitch/services/http/sni_fragment_glitch.dart'; // GLI
 import 'package:mangayomi/glitch/modules/widgets/image_cache_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/modules/widgets/back_key_up_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/modules/widgets/gamepad_back_glitch.dart'; // GLITCH
+import 'package:mangayomi/glitch/modules/gamepad_ui/gamepad_ui_overlay_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/services/gamepad_keyboard_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/modules/widgets/text_field_focus_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/modules/widgets/system_bars_glitch.dart'; // GLITCH
@@ -536,8 +537,13 @@ class _MyAppState extends ConsumerState<MyApp>
             !Platform.isLinux &&
             ref.watch(appLockEnabledStateProvider) &&
             !ref.watch(appUnlockedStateProvider);
+        // GLITCH: pad-optimised UI (hint bar, focus highlight, detail panel,
+        // virtual cursor) above every screen while a gamepad is connected.
+        final withPadUi = Platform.isLinux
+            ? GamepadUiOverlayGlitch(router: router, child: withBackHandler)
+            : withBackHandler;
         return AppLayers(
-          app: withBackHandler,
+          app: withPadUi,
           covers: [
             if (locked) const AppLockScreen(key: ValueKey(AppLockScreen)),
             // Above the lock screen, because a measurement is not worth

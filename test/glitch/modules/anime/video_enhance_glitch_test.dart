@@ -443,24 +443,56 @@ void main() {
     expect(own, contains('//!COMPONENTS 1'));
   });
 
-  test('frame doubler filter doubles the source fps under our label', () {
+  test('frame doubler filter targets the display refresh under our label', () {
     expect(
-      frameDoublerFilterGlitch(VideoInterpolationModeGlitch.framerate, 23.976),
-      '@glitchfi:framerate=fps=47.952',
+      frameDoublerFilterGlitch(
+        VideoInterpolationModeGlitch.framerate,
+        23.976,
+        60,
+      ),
+      '@glitchfi:framerate=fps=60.000',
     );
     expect(
       frameDoublerFilterGlitch(
         VideoInterpolationModeGlitch.minterpolate,
         23.976,
+        60,
       ),
-      '@glitchfi:minterpolate=fps=47.952',
+      '@glitchfi:minterpolate=fps=60.000',
     );
     expect(
       frameDoublerFilterGlitch(
         VideoInterpolationModeGlitch.vtFrameInterpolation,
         30,
+        60,
       ),
       '@glitchfi:vt_interpolate',
+    );
+  });
+
+  test('interpolation target follows the display refresh, off above it', () {
+    expect(frameInterpolationTargetFpsGlitch(30, 60), 60);
+    expect(frameInterpolationTargetFpsGlitch(24, 60), 60);
+    expect(frameInterpolationTargetFpsGlitch(30, 120), 120);
+    expect(frameInterpolationTargetFpsGlitch(30, 144), 144);
+    // Source already at or above the display refresh: interpolation is off.
+    expect(frameInterpolationTargetFpsGlitch(60, 60), 0);
+    expect(frameInterpolationTargetFpsGlitch(59.94, 60), 0);
+    expect(frameInterpolationTargetFpsGlitch(75, 60), 0);
+    expect(frameInterpolationTargetFpsGlitch(0, 60), 0);
+    // Display refresh fallbacks.
+    expect(displayRefreshRateGlitch(reported: 59.94), 60);
+    expect(displayRefreshRateGlitch(reported: 144), 144);
+    expect(displayRefreshRateGlitch(reported: 0), 60);
+    expect(displayRefreshRateGlitch(reported: 500), 60);
+    // Under load: motion interpolation steps down to blending, then off.
+    expect(
+      frameInterpolationDownshiftGlitch(VideoInterpolationModeGlitch.minterpolate),
+      VideoInterpolationModeGlitch.framerate,
+    );
+    expect(
+      frameInterpolationDownshiftGlitch(VideoInterpolationModeGlitch.framerate),
+      VideoInterpolationModeGlitch.off,
     );
   });
 
@@ -573,6 +605,7 @@ void main() {
           player,
           hwdec: () => 'no',
           platform: VideoPlatformGlitch.linux,
+          displayRefreshRate: () => 60,
         );
         Future<void> until(bool Function() done) async {
           for (var i = 0; i < 200 && !done(); i++) {
@@ -595,6 +628,18 @@ void main() {
           'add',
           '@glitchfi:framerate=fps=60.000',
         ]);
+
+        // A source already at the display refresh (60 fps on 60 Hz) turns
+        // the filter off instead of interpolating to 120.
+        await player.platform.callbacks['container-fps']!('60.000000');
+        await until(() => player.platform.values['vf'] == '');
+        expect(player.platform.values['vf'], '');
+        await player.platform.callbacks['container-fps']!('30.000000');
+        await until(
+          () =>
+              player.platform.values['vf'] ==
+              '@glitchfi:framerate=fps=60.000',
+        );
 
         await ref
             .read(videoInterpolationModeProviderGlitch.notifier)

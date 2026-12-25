@@ -22,6 +22,47 @@ import 'package:ffi/ffi.dart' as pffi;
 /// The controls a gamepad contributes to the app's key navigation.
 enum GamepadControlGlitch { up, down, left, right, confirm, back, playPause }
 
+/// Analog stick axes that drive the virtual mouse pointer.
+enum GamepadPointerAxisGlitch { leftX, leftY, rightX, rightY }
+
+/// Analog stick click buttons. [primary] is R3 (left mouse click) and
+/// [secondary] is L3 (right mouse click), the mapping the pad UI documents.
+enum GamepadPointerButtonGlitch { primary, secondary }
+
+/// One pointer change decoded from evdev: an axis value or a stick click.
+class GamepadPointerEventGlitch {
+  const GamepadPointerEventGlitch.axis(this.axis, this.value)
+    : button = null,
+      pressed = false;
+
+  const GamepadPointerEventGlitch.button(this.button, this.pressed)
+    : axis = null,
+      value = 0;
+
+  final GamepadPointerAxisGlitch? axis;
+
+  /// Normalised stick deflection, -1 (minimum) .. 1 (maximum).
+  final double value;
+  final GamepadPointerButtonGlitch? button;
+  final bool pressed;
+
+  @override
+  bool operator ==(Object other) =>
+      other is GamepadPointerEventGlitch &&
+      other.axis == axis &&
+      other.value == value &&
+      other.button == button &&
+      other.pressed == pressed;
+
+  @override
+  int get hashCode => Object.hash(axis, value, button, pressed);
+
+  @override
+  String toString() => axis != null
+      ? 'GamepadPointerEventGlitch.axis($axis, $value)'
+      : 'GamepadPointerEventGlitch.button($button, $pressed)';
+}
+
 /// One press / release transition of a [GamepadControlGlitch].
 class GamepadInputEventGlitch {
   const GamepadInputEventGlitch(this.control, this.pressed);
@@ -49,6 +90,8 @@ abstract final class GamepadEvdevCodeGlitch {
 
   static const absX = 0x00;
   static const absY = 0x01;
+  static const absRx = 0x03;
+  static const absRy = 0x04;
   static const absHat0X = 0x10;
   static const absHat0Y = 0x11;
 
@@ -60,6 +103,10 @@ abstract final class GamepadEvdevCodeGlitch {
 
   /// BTN_START — the play/pause (Start / Options) button.
   static const btnStart = 0x13b;
+
+  /// BTN_THUMBL / BTN_THUMBR — left and right stick clicks (L3 / R3).
+  static const btnThumbL = 0x13d;
+  static const btnThumbR = 0x13e;
 
   static const btnDpadUp = 0x220;
   static const btnDpadDown = 0x221;
@@ -123,29 +170,38 @@ class GamepadAbsInfoGlitch {
   }
 }
 
-/// Turns raw evdev events of one device into semantic control transitions.
+/// Turns raw evdev events of one device into semantic control transitions
+/// and virtual-mouse pointer changes.
 ///
-/// D-pad buttons, ABS_HAT0X/Y and the left stick are merged into one set of
-/// active directions: releasing one source keeps the direction held while
-/// another source still points there. The stick only reports its dominant
-/// axis and has a 0.5 deadzone.
+/// D-pad buttons and ABS_HAT0X/Y are merged into one set of active directions:
+/// releasing one source keeps the direction held while another still points
+/// there. The analog sticks no longer move focus — they drive the virtual
+/// mouse ([handlePointerEvent]) and their clicks are the mouse buttons.
 class GamepadEvdevDecoderGlitch {
   GamepadEvdevDecoderGlitch({Map<int, GamepadAbsInfoGlitch> absInfo = const {}})
     : _absInfo = {
         GamepadEvdevCodeGlitch.absX: GamepadAbsInfoGlitch.signed16,
         GamepadEvdevCodeGlitch.absY: GamepadAbsInfoGlitch.signed16,
+        GamepadEvdevCodeGlitch.absRx: GamepadAbsInfoGlitch.signed16,
+        GamepadEvdevCodeGlitch.absRy: GamepadAbsInfoGlitch.signed16,
         ...absInfo,
       };
-
-  static const double stickDeadzone = 0.5;
 
   final Map<int, GamepadAbsInfoGlitch> _absInfo;
   final Set<int> _buttons = <int>{};
   final Map<int, int> _axes = <int, int>{};
   Set<GamepadControlGlitch> _active = <GamepadControlGlitch>{};
+  final Map<GamepadPointerAxisGlitch, double> _pointerAxes =
+      <GamepadPointerAxisGlitch, double>{};
+  final Set<GamepadPointerButtonGlitch> _pointerButtons =
+      <GamepadPointerButtonGlitch>{};
 
   /// Controls currently held down on this device.
   Set<GamepadControlGlitch> get active => Set.unmodifiable(_active);
+
+  /// Stick click buttons currently held down on this device.
+  Set<GamepadPointerButtonGlitch> get pointerButtons =>
+      Set.unmodifiable(_pointerButtons);
 
   List<GamepadInputEventGlitch> handleEvent({
     required int type,
@@ -177,6 +233,68 @@ class GamepadEvdevDecoderGlitch {
     _buttons.clear();
     _axes.clear();
     return _emitTransitions(const <GamepadControlGlitch>{});
+  }
+
+  /// Decodes the analog sticks and stick clicks into pointer changes.
+  ///
+  /// Axes are normalised with the same EVIOCGABS ranges as the controls, so
+  /// signed 16-bit (xpad) and 0..255 sticks read alike. Small jitter below
+  /// 0.004 is ignored. R3 is the primary (left) mouse button, L3 is the
+  /// secondary (right) one.
+  List<GamepadPointerEventGlitch> handlePointerEvent({
+    required int type,
+    required int code,
+    required int value,
+  }) {
+    if (type == GamepadEvdevCodeGlitch.evAbs) {
+      final axis = switch (code) {
+        GamepadEvdevCodeGlitch.absX => GamepadPointerAxisGlitch.leftX,
+        GamepadEvdevCodeGlitch.absY => GamepadPointerAxisGlitch.leftY,
+        GamepadEvdevCodeGlitch.absRx => GamepadPointerAxisGlitch.rightX,
+        GamepadEvdevCodeGlitch.absRy => GamepadPointerAxisGlitch.rightY,
+        _ => null,
+      };
+      if (axis == null) return const [];
+      final info = _absInfo[code] ?? GamepadAbsInfoGlitch.signed16;
+      final normalised = info.normalize(value);
+      final previous = _pointerAxes[axis] ?? 0;
+      if ((normalised - previous).abs() < 0.004) return const [];
+      _pointerAxes[axis] = normalised;
+      return [GamepadPointerEventGlitch.axis(axis, normalised)];
+    }
+    if (type == GamepadEvdevCodeGlitch.evKey) {
+      final button = switch (code) {
+        GamepadEvdevCodeGlitch.btnThumbR => GamepadPointerButtonGlitch.primary,
+        GamepadEvdevCodeGlitch.btnThumbL =>
+          GamepadPointerButtonGlitch.secondary,
+        _ => null,
+      };
+      if (button == null) return const [];
+      final down = value != 0;
+      if (down == _pointerButtons.contains(button)) return const [];
+      if (down) {
+        _pointerButtons.add(button);
+      } else {
+        _pointerButtons.remove(button);
+      }
+      return [GamepadPointerEventGlitch.button(button, down)];
+    }
+    return const [];
+  }
+
+  /// Centre the sticks and lift any stick click still held (device gone).
+  List<GamepadPointerEventGlitch> resetPointer() {
+    final events = <GamepadPointerEventGlitch>[];
+    for (final axis in GamepadPointerAxisGlitch.values) {
+      if ((_pointerAxes.remove(axis) ?? 0) != 0) {
+        events.add(GamepadPointerEventGlitch.axis(axis, 0));
+      }
+    }
+    for (final button in _pointerButtons.toList()) {
+      events.add(GamepadPointerEventGlitch.button(button, false));
+    }
+    _pointerButtons.clear();
+    return events;
   }
 
   List<GamepadInputEventGlitch> _emitTransitions(
@@ -233,30 +351,7 @@ class GamepadEvdevDecoderGlitch {
     } else if (hatY > 0) {
       active.add(GamepadControlGlitch.down);
     }
-
-    final x = _normalised(GamepadEvdevCodeGlitch.absX);
-    final y = _normalised(GamepadEvdevCodeGlitch.absY);
-    if (x.abs() >= y.abs()) {
-      if (x <= -stickDeadzone) {
-        active.add(GamepadControlGlitch.left);
-      } else if (x >= stickDeadzone) {
-        active.add(GamepadControlGlitch.right);
-      }
-    } else {
-      if (y <= -stickDeadzone) {
-        active.add(GamepadControlGlitch.up);
-      } else if (y >= stickDeadzone) {
-        active.add(GamepadControlGlitch.down);
-      }
-    }
     return active;
-  }
-
-  double _normalised(int axis) {
-    final value = _axes[axis];
-    if (value == null) return 0;
-    final info = _absInfo[axis] ?? GamepadAbsInfoGlitch.signed16;
-    return info.normalize(value);
   }
 }
 
@@ -464,7 +559,11 @@ class _LibcGlitch {
 void gamepadEvdevReaderMainGlitch(GamepadEvdevReaderArgsGlitch args) {
   final libc = _LibcGlitch.instance;
   final fd = libc.open(args.eventPath);
-  if (fd < 0) return;
+  if (fd < 0) {
+    args.sendPort.send(<Object>[-2, args.eventPath, libc.errno]);
+    return;
+  }
+  final verboseLog = Platform.environment['MANGAYOMI_GAMEPAD_LOG'] == '1';
   final infoBuf = pffi.calloc<ffi.Uint8>(_inputAbsInfoSize);
   final timevalSize = ffi.sizeOf<ffi.IntPtr>() == 8 ? 16 : 8;
   final eventSize = timevalSize + 8;
@@ -476,6 +575,8 @@ void gamepadEvdevReaderMainGlitch(GamepadEvdevReaderArgsGlitch args) {
     for (final axis in const [
       GamepadEvdevCodeGlitch.absX,
       GamepadEvdevCodeGlitch.absY,
+      GamepadEvdevCodeGlitch.absRx,
+      GamepadEvdevCodeGlitch.absRy,
       GamepadEvdevCodeGlitch.absHat0X,
       GamepadEvdevCodeGlitch.absHat0Y,
     ]) {
@@ -520,6 +621,17 @@ void gamepadEvdevReaderMainGlitch(GamepadEvdevReaderArgsGlitch args) {
       }
       final raw = parseGamepadInputEventGlitch(bytes, timevalSize: timevalSize);
       if (raw == null) continue;
+      if (verboseLog &&
+          (raw.type == GamepadEvdevCodeGlitch.evKey ||
+              raw.type == GamepadEvdevCodeGlitch.evAbs)) {
+        args.sendPort.send(<Object>[
+          -1,
+          args.eventPath,
+          raw.type,
+          raw.code,
+          raw.value,
+        ]);
+      }
       for (final event in decoder.handleEvent(
         type: raw.type,
         code: raw.code,
@@ -527,10 +639,30 @@ void gamepadEvdevReaderMainGlitch(GamepadEvdevReaderArgsGlitch args) {
       )) {
         args.sendPort.send(<int>[event.control.index, event.pressed ? 1 : 0]);
       }
+      for (final event in decoder.handlePointerEvent(
+        type: raw.type,
+        code: raw.code,
+        value: raw.value,
+      )) {
+        if (event.axis case final axis?) {
+          // [-3, axisIndex, normalisedValue]
+          args.sendPort.send(<Object>[-3, axis.index, event.value]);
+        } else if (event.button case final button?) {
+          // [-4, buttonIndex, pressed]
+          args.sendPort.send(<Object>[-4, button.index, event.pressed ? 1 : 0]);
+        }
+      }
     }
   } finally {
     final current = decoder;
     if (current != null) {
+      for (final event in current.resetPointer()) {
+        if (event.axis case final axis?) {
+          args.sendPort.send(<Object>[-3, axis.index, event.value]);
+        } else if (event.button case final button?) {
+          args.sendPort.send(<Object>[-4, button.index, event.pressed ? 1 : 0]);
+        }
+      }
       for (final event in current.reset()) {
         args.sendPort.send(<int>[event.control.index, event.pressed ? 1 : 0]);
       }

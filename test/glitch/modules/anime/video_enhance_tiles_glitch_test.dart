@@ -142,7 +142,9 @@ void main() {
     expect(find.text('Frame interpolation'), findsOneWidget);
     expect(find.text('High'), findsOneWidget);
     expect(
-      find.text('Motion interpolation to 2× · high CPU load, auto-off if frames drop'),
+      find.text(
+        'Motion interpolation to the display refresh · off when the source is faster · high CPU load, steps down under load',
+      ),
       findsOneWidget,
     );
     await tester.tap(find.text('Frame interpolation'));
@@ -150,9 +152,16 @@ void main() {
     expect(find.text('Off'), findsWidgets);
     expect(find.text('Low'), findsOneWidget);
     expect(find.text('High'), findsWidgets);
-    expect(find.text('Frame blending to 2× · low CPU load'), findsOneWidget);
     expect(
-      find.text('Motion interpolation to 2× · high CPU load, auto-off if frames drop'),
+      find.text(
+        'Frame blending to the display refresh (60Hz→60fps) · off when the source is faster · low CPU load',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.text(
+        'Motion interpolation to the display refresh · off when the source is faster · high CPU load, steps down under load',
+      ),
       findsWidgets,
     );
     await tester.tapAt(const Offset(10, 10));
@@ -164,6 +173,11 @@ void main() {
     });
     await tester.pumpAndSettle();
     expect(find.text('Low'), findsOneWidget);
-    expect(find.text('Frame blending to 2× · low CPU load'), findsOneWidget);
+    expect(
+      find.text(
+        'Frame blending to the display refresh (60Hz→60fps) · off when the source is faster · low CPU load',
+      ),
+      findsOneWidget,
+    );
   });
 }

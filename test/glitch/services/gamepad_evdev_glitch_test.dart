@@ -149,7 +149,7 @@ void main() {
     });
 
     test(
-      'signed 16-bit left stick: deadzone, dominant axis, direction swap',
+      'left stick drives the pointer instead of moving focus',
       () {
         final d = GamepadEvdevDecoderGlitch(
           absInfo: const {
@@ -163,32 +163,74 @@ void main() {
             ),
           },
         );
-        // Inside the deadzone: nothing.
-        expect(abs(d, GamepadEvdevCodeGlitch.absX, 8000), isEmpty);
-        expect(abs(d, GamepadEvdevCodeGlitch.absY, -8000), isEmpty);
-        // Full left.
-        expect(abs(d, GamepadEvdevCodeGlitch.absX, -32768), [
-          const GamepadInputEventGlitch(GamepadControlGlitch.left, true),
-        ]);
-        // Still left, smaller than Y after the next move.
-        expect(abs(d, GamepadEvdevCodeGlitch.absX, -20000), isEmpty);
-        // Y dominates now: left → up.
-        expect(abs(d, GamepadEvdevCodeGlitch.absY, -32768), [
-          const GamepadInputEventGlitch(GamepadControlGlitch.left, false),
-          const GamepadInputEventGlitch(GamepadControlGlitch.up, true),
-        ]);
-        // Y centred, X still pushed left: up → left.
-        expect(abs(d, GamepadEvdevCodeGlitch.absY, 0), [
-          const GamepadInputEventGlitch(GamepadControlGlitch.up, false),
-          const GamepadInputEventGlitch(GamepadControlGlitch.left, true),
-        ]);
-        expect(abs(d, GamepadEvdevCodeGlitch.absX, 0), [
-          const GamepadInputEventGlitch(GamepadControlGlitch.left, false),
+        // The stick never produces focus-navigation controls.
+        expect(abs(d, GamepadEvdevCodeGlitch.absX, -32768), isEmpty);
+        expect(abs(d, GamepadEvdevCodeGlitch.absY, -32768), isEmpty);
+        expect(d.active, isEmpty);
+        // It reports normalised pointer axes instead.
+        expect(
+          d.handlePointerEvent(
+            type: absType,
+            code: GamepadEvdevCodeGlitch.absX,
+            value: -32768,
+          ),
+          [
+            const GamepadPointerEventGlitch.axis(
+              GamepadPointerAxisGlitch.leftX,
+              -1.0,
+            ),
+          ],
+        );
+        expect(
+          d.handlePointerEvent(
+            type: absType,
+            code: GamepadEvdevCodeGlitch.absY,
+            value: 32767,
+          ),
+          [
+            const GamepadPointerEventGlitch.axis(
+              GamepadPointerAxisGlitch.leftY,
+              1.0,
+            ),
+          ],
+        );
+        // Right stick axes are reported too.
+        final rightX = d.handlePointerEvent(
+          type: absType,
+          code: GamepadEvdevCodeGlitch.absRx,
+          value: 16384,
+        );
+        expect(rightX, hasLength(1));
+        expect(rightX.single.axis, GamepadPointerAxisGlitch.rightX);
+        expect(rightX.single.value, closeTo(0.5, 0.001));
+        // Tiny jitter is ignored.
+        expect(
+          d.handlePointerEvent(
+            type: absType,
+            code: GamepadEvdevCodeGlitch.absRx,
+            value: 16400,
+          ),
+          isEmpty,
+        );
+        // resetPointer centres every non-zero axis.
+        expect(d.resetPointer(), [
+          const GamepadPointerEventGlitch.axis(
+            GamepadPointerAxisGlitch.leftX,
+            0,
+          ),
+          const GamepadPointerEventGlitch.axis(
+            GamepadPointerAxisGlitch.leftY,
+            0,
+          ),
+          const GamepadPointerEventGlitch.axis(
+            GamepadPointerAxisGlitch.rightX,
+            0,
+          ),
         ]);
       },
     );
 
-    test('unsigned 0..255 sticks normalise from EVIOCGABS ranges', () {
+    test('unsigned 0..255 sticks normalise pointer axes from EVIOCGABS', () {
       final d = GamepadEvdevDecoderGlitch(
         absInfo: const {
           GamepadEvdevCodeGlitch.absX: GamepadAbsInfoGlitch(
@@ -201,23 +243,102 @@ void main() {
           ),
         },
       );
-      // Centre 128 and small drift are dead.
-      expect(abs(d, GamepadEvdevCodeGlitch.absX, 128), isEmpty);
-      expect(abs(d, GamepadEvdevCodeGlitch.absX, 180), isEmpty);
-      expect(abs(d, GamepadEvdevCodeGlitch.absX, 0), [
-        const GamepadInputEventGlitch(GamepadControlGlitch.left, true),
+      // Centre 128 and small drift are ignored.
+      expect(
+        d.handlePointerEvent(
+          type: absType,
+          code: GamepadEvdevCodeGlitch.absX,
+          value: 128,
+        ),
+        isEmpty,
+      );
+      expect(
+        d.handlePointerEvent(
+          type: absType,
+          code: GamepadEvdevCodeGlitch.absX,
+          value: 0,
+        ),
+        [
+          const GamepadPointerEventGlitch.axis(
+            GamepadPointerAxisGlitch.leftX,
+            -1.0,
+          ),
+        ],
+      );
+      // Y grows downward: 255 is down (positive), 0 is up (negative).
+      expect(
+        d.handlePointerEvent(
+          type: absType,
+          code: GamepadEvdevCodeGlitch.absY,
+          value: 255,
+        ),
+        [
+          const GamepadPointerEventGlitch.axis(
+            GamepadPointerAxisGlitch.leftY,
+            1.0,
+          ),
+        ],
+      );
+    });
+
+    test('R3 is the left click (primary), L3 the right click (secondary)', () {
+      final d = GamepadEvdevDecoderGlitch();
+      expect(
+        d.handlePointerEvent(
+          type: e,
+          code: GamepadEvdevCodeGlitch.btnThumbR,
+          value: 1,
+        ),
+        [
+          const GamepadPointerEventGlitch.button(
+            GamepadPointerButtonGlitch.primary,
+            true,
+          ),
+        ],
+      );
+      expect(d.pointerButtons, {GamepadPointerButtonGlitch.primary});
+      expect(
+        d.handlePointerEvent(
+          type: e,
+          code: GamepadEvdevCodeGlitch.btnThumbL,
+          value: 1,
+        ),
+        [
+          const GamepadPointerEventGlitch.button(
+            GamepadPointerButtonGlitch.secondary,
+            true,
+          ),
+        ],
+      );
+      expect(
+        d.handlePointerEvent(
+          type: e,
+          code: GamepadEvdevCodeGlitch.btnThumbR,
+          value: 0,
+        ),
+        [
+          const GamepadPointerEventGlitch.button(
+            GamepadPointerButtonGlitch.primary,
+            false,
+          ),
+        ],
+      );
+      // A duplicate release is ignored.
+      expect(
+        d.handlePointerEvent(
+          type: e,
+          code: GamepadEvdevCodeGlitch.btnThumbR,
+          value: 0,
+        ),
+        isEmpty,
+      );
+      expect(d.resetPointer(), [
+        const GamepadPointerEventGlitch.button(
+          GamepadPointerButtonGlitch.secondary,
+          false,
+        ),
       ]);
-      expect(abs(d, GamepadEvdevCodeGlitch.absX, 128), [
-        const GamepadInputEventGlitch(GamepadControlGlitch.left, false),
-      ]);
-      // Y grows downward: 255 is down, 0 is up.
-      expect(abs(d, GamepadEvdevCodeGlitch.absY, 255), [
-        const GamepadInputEventGlitch(GamepadControlGlitch.down, true),
-      ]);
-      expect(abs(d, GamepadEvdevCodeGlitch.absY, 0), [
-        const GamepadInputEventGlitch(GamepadControlGlitch.down, false),
-        const GamepadInputEventGlitch(GamepadControlGlitch.up, true),
-      ]);
+      expect(d.pointerButtons, isEmpty);
     });
   });
 

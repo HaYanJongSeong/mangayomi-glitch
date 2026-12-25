@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:ui' show PlatformDispatcher;
 
 import 'package:mangayomi/utils/platform_utils.dart';
 import 'package:mangayomi/glitch/services/file_setting_glitch.dart';
@@ -36,11 +37,47 @@ enum VideoPlatformGlitch {
       : linux;
 }
 
-String _vtInterpolateFilterGlitch(double sourceFps) => 'vt_interpolate';
-String _framerateFilterGlitch(double sourceFps) =>
-    'framerate=fps=${(sourceFps * 2).toStringAsFixed(3)}';
-String _minterpolateFilterGlitch(double sourceFps) =>
-    'minterpolate=fps=${(sourceFps * 2).toStringAsFixed(3)}';
+/// Display refresh rate used as the frame-interpolation target, in Hz.
+///
+/// Flutter reports the monitor refresh rate on Linux (GdkMonitor). A missing
+/// or implausible value falls back to 60 Hz.
+double displayRefreshRateGlitch({double? reported}) {
+  final rate =
+      reported ??
+      PlatformDispatcher.instance.implicitView?.display.refreshRate ??
+      0;
+  if (!rate.isFinite || rate < 30 || rate > 240) return 60;
+  return rate.roundToDouble();
+}
+
+/// Output fps for frame interpolation: the display refresh rate, or 0 when
+/// the source already runs at (or above) it and interpolation should be off.
+double frameInterpolationTargetFpsGlitch(double sourceFps, double displayHz) {
+  if (!(sourceFps > 0) || !(displayHz > 0)) return 0;
+  final target = displayHz.roundToDouble();
+  if (sourceFps >= target - 0.5) return 0;
+  return target;
+}
+
+/// Next lower interpolation level when frames start dropping:
+/// motion interpolation → frame blending → off.
+VideoInterpolationModeGlitch frameInterpolationDownshiftGlitch(
+  VideoInterpolationModeGlitch mode,
+) => switch (mode) {
+  VideoInterpolationModeGlitch.minterpolate =>
+    VideoInterpolationModeGlitch.framerate,
+  _ => VideoInterpolationModeGlitch.off,
+};
+
+typedef FrameInterpolationFilterGlitch =
+    String Function(double sourceFps, double targetFps);
+
+String _vtInterpolateFilterGlitch(double sourceFps, double targetFps) =>
+    'vt_interpolate';
+String _framerateFilterGlitch(double sourceFps, double targetFps) =>
+    'framerate=fps=${targetFps.toStringAsFixed(3)}';
+String _minterpolateFilterGlitch(double sourceFps, double targetFps) =>
+    'minterpolate=fps=${targetFps.toStringAsFixed(3)}';
 
 enum VideoInterpolationModeGlitch implements UpscaleChoiceGlitch {
   off(''),
@@ -66,7 +103,7 @@ enum VideoInterpolationModeGlitch implements UpscaleChoiceGlitch {
     this.platforms,
   });
   final String _title;
-  final String Function(double sourceFps)? filter;
+  final FrameInterpolationFilterGlitch? filter;
   final List<VideoPlatformGlitch>? platforms;
 
   static const file = 'glitch_frame_interpolation_mode';
@@ -85,11 +122,11 @@ enum VideoInterpolationModeGlitch implements UpscaleChoiceGlitch {
     off => null,
     vtFrameInterpolation => null,
     framerate => ko
-        ? '프레임 블렌딩으로 2배 · CPU 부담 낮음'
-        : 'Frame blending to 2× · low CPU load',
+        ? '프레임 블렌딩 · 화면 주사율에 맞춤(60Hz→60fps) · 원본이 더 빠르면 끔 · CPU 부담 낮음'
+        : 'Frame blending to the display refresh (60Hz→60fps) · off when the source is faster · low CPU load',
     minterpolate => ko
-        ? '모션 보간으로 2배 · CPU 부담 높음 · 끊기면 자동 해제'
-        : 'Motion interpolation to 2× · high CPU load, auto-off if frames drop',
+        ? '모션 보간 · 화면 주사율에 맞춤 · 원본이 더 빠르면 끔 · CPU 부담 높음 · 부하 시 블렌딩으로 자동 하향'
+        : 'Motion interpolation to the display refresh · off when the source is faster · high CPU load, steps down under load',
   };
 
   static List<VideoInterpolationModeGlitch> choices([

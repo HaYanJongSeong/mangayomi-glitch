@@ -319,5 +319,44 @@ void main() {
         isNot(contains(LogicalKeyboardKey.arrowRight)),
       );
     });
+
+    testWidgets('first direction press focuses the first widget on a fresh screen', (
+      tester,
+    ) async {
+      final first = FocusNode(debugLabel: 'first');
+      final second = FocusNode(debugLabel: 'second');
+      addTearDown(() {
+        first.dispose();
+        second.dispose();
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: [
+                TextButton(
+                  focusNode: first,
+                  onPressed: () {},
+                  child: const Text('first'),
+                ),
+                TextButton(
+                  focusNode: second,
+                  onPressed: () {},
+                  child: const Text('second'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pump();
+      expect(FocusManager.instance.primaryFocus, isA<FocusScopeNode>());
+      expect(focusFirstWidgetForGamepadGlitch(), isTrue);
+      await tester.pump();
+      expect(first.hasPrimaryFocus, isTrue);
+      expect(focusFirstWidgetForGamepadGlitch(), isFalse);
+      expect(first.hasPrimaryFocus, isTrue);
+    });
   });
 }

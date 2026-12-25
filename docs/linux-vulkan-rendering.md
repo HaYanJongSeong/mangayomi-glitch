@@ -84,22 +84,20 @@ instance for the layer to hook.
    `@glitchfi:framerate` / `@glitchfi:minterpolate` `vf` filters (documented
    in `docs/frame-interpolation.md` on the `feat/frame-interpolation-levels`
    branch) work inside media_kit's libmpv output. They use CPU, not GPU.
-2. **Separate mpv window using Vulkan output.** The bundled `libmpv.so.2`
-   includes mpv's Vulkan output (`vo=gpu`, `gpu-api=vulkan`,
+2. **Separate mpv window using Vulkan output (implemented).** The bundled
+   `libmpv.so.2` includes mpv's Vulkan output (`vo=gpu`, `gpu-api=vulkan`,
    `gpu-context=x11vk`/`waylandvk`; strings contain `video/out/vulkan/`).
    A probe with `vo=gpu`, `gpu-api=vulkan`, `gpu-context=x11vk`, `wid`-less
    window and 640×360 H.264 sample created a Vulkan instance/device and
    configured `VO: [gpu]` on the RTX 3070. With `LSFGVK_ENV=1` the lsfg-vk
    layer logged `Loaded lsfg-vk layer version 2.0.0`, `Hooked new Vulkan
    instance creation`, `Hooked new Vulkan device creation` and `Hooked new
-   Vulkan swapchain creation` for that mpv swapchain. Actual frame generation
-   could not be measured because the Lossless Scaling folder had no
-   `lsfg-vk.dll` at test time (`lsfg-run` refused with `lsfg-vk.dll not
-   found`, and the layer logged `The specified shader DLL does not exist`).
-   To use this in the app one would have to add an external-player mode
-   (separate mpv window via `wid` or its own window) instead of the embedded
-   `vo=libmpv` Flutter texture; it loses in-app overlays/controls over the
-   video surface.
+   Vulkan swapchain creation` for that mpv swapchain. The app now ships this
+   as Glitch › Player › **External player (MAKO/lsfg)**: it launches a
+   separate mpv with Vulkan output under the MAKO or lsfg-vk environment
+   profile (see `docs/frame-interpolation.md`). Verified with mpv 0.41.0 +
+   MAKO Renderer 5.9.0: 30 fps → 60 fps. It loses in-app overlays/controls
+   over the video surface.
 3. **Wait for / track upstream Flutter Linux Vulkan.** When a Flutter release
    ships the opt-in GTK Vulkan embedder, re-run the checks above with
    `--impeller-backend=vulkan` (or the released equivalent) and then attach

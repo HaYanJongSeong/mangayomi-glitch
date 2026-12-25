@@ -1,4 +1,5 @@
 import '../../../glitch/modules/library/widgets/library_selection_glitch.dart'; // GLITCH
+import 'package:mangayomi/glitch/modules/gamepad_ui/gamepad_detail_glitch.dart'; // GLITCH
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mangayomi/models/manga.dart';
@@ -40,7 +41,12 @@ class LibraryListViewWidget extends StatelessWidget {
             final selected = librarySelectedGlitch(ref, entry.id); // GLITCH
             final tokens = context.shiori;
             final c = tokens.color;
-            return ShioriListRow(
+            return GamepadDetailScopeGlitch( // GLITCH
+              detail: gamepadDetailForMangaGlitch(
+                entry,
+                image: resolveCoverImage(entry, ref),
+              ),
+              child: ShioriListRow(
               selected: selected,
               titleMaxLines: 2,
               title: entry.name!,
@@ -100,6 +106,7 @@ class LibraryListViewWidget extends StatelessWidget {
                     ContinueReaderButton(entry: entry, settings: settings),
                 ],
               ),
+            ),
             );
           },
         );
