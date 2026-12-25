@@ -82,4 +82,21 @@ void main() {
     expect(args.any((a) => a.startsWith('--start=')), isFalse);
     expect(args.last, 'file:///tmp/a.mp4');
   });
+
+  test('embedded X11 child window passes --wid and forces x11vk', () {
+    final args = ExternalMpvGlitch.argumentsFor(
+      url: 'file:///tmp/a.mp4',
+      wid: 123456789,
+    );
+    expect(args, contains('--wid=123456789'));
+    expect(args, contains('--gpu-context=x11vk'));
+    expect(args, contains('--vo=gpu'));
+    expect(args, contains('--gpu-api=vulkan'));
+    expect(args.last, 'file:///tmp/a.mp4');
+  });
+
+  test('the separate window keeps its own gpu context without --wid', () {
+    final args = ExternalMpvGlitch.argumentsFor(url: 'file:///tmp/a.mp4');
+    expect(args.any((a) => a.startsWith('--wid=')), isFalse);
+  });
 }

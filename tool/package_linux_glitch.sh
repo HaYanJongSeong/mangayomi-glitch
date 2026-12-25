@@ -31,13 +31,17 @@ sed -e 's|^Exec=.*|Exec=mangayomi-glitch|' -e 's|^Name=.*|Name=Mangayomi Glitch|
 # GTK 3 resolves its input-method modules from a distro-specific path
 # (/usr/lib/<tuple>/gtk-3.0/3.0.0/immodules). That path doesn't exist on other
 # distros, so the bundled GTK silently falls back to GtkIMContextSimple and
-# IME input (fcitx5/ibus; e.g. Korean/CJK) is impossible. Bundle Ubuntu's
-# im-wayland.so and let AppRun point GTK_IM_MODULE_FILE at it.
-immodule=$(find /usr/lib -path '*/gtk-3.0/3.0.0/immodules/im-wayland.so' 2>/dev/null | head -n 1 || true)
-if [ -n "$immodule" ]; then
-  mkdir -p "$app/usr/lib/gtk-3.0/3.0.0/immodules"
-  cp -L "$immodule" "$app/usr/lib/gtk-3.0/3.0.0/immodules/im-wayland.so"
-fi
+# IME input (fcitx5/ibus; e.g. Korean/CJK) is impossible. Bundle the build
+# host's im-wayland.so (Wayland text-input) and im-xim.so (X11/XWayland) and
+# let AppRun point GTK_IM_MODULE_FILE at them.
+immodule_dir="$app/usr/lib/gtk-3.0/3.0.0/immodules"
+for module in im-wayland.so im-xim.so; do
+  immodule=$(find /usr/lib /usr/lib64 -path "*/gtk-3.0/3.0.0/immodules/$module" 2>/dev/null | head -n 1 || true)
+  if [ -n "$immodule" ]; then
+    mkdir -p "$immodule_dir"
+    cp -L "$immodule" "$immodule_dir/$module"
+  fi
+done
 cat > "$app/AppRun" <<'EOF'
 #!/bin/sh
 SELF=$(readlink -f "$0")
@@ -49,17 +53,38 @@ for fallback in "${HERE}"/usr/fallback/*; do
 done
 export LD_LIBRARY_PATH
 IMMODULES="${HERE}/usr/lib/gtk-3.0/3.0.0/immodules"
-if [ -f "${IMMODULES}/im-wayland.so" ]; then
+if [ -f "${IMMODULES}/im-wayland.so" ] || [ -f "${IMMODULES}/im-xim.so" ]; then
   IMMODULES_CACHE="${XDG_RUNTIME_DIR:-/tmp}/mangayomi-immodules.cache"
-  printf '%s\n%s\n' \
-    "\"${IMMODULES}/im-wayland.so\"" \
-    "\"wayland\" \"Wayland\" \"gtk30\" \"/usr/share/locale\" \"\"" \
-    > "${IMMODULES_CACHE}"
+  : > "${IMMODULES_CACHE}"
+  if [ -f "${IMMODULES}/im-wayland.so" ]; then
+    printf '%s\n%s\n\n' \
+      "\"${IMMODULES}/im-wayland.so\"" \
+      "\"wayland\" \"Wayland\" \"gtk30\" \"/usr/share/locale\" \"\"" \
+      >> "${IMMODULES_CACHE}"
+  fi
+  if [ -f "${IMMODULES}/im-xim.so" ]; then
+    printf '%s\n%s\n\n' \
+      "\"${IMMODULES}/im-xim.so\"" \
+      "\"xim\" \"X Input Method\" \"gtk30\" \"/usr/share/locale\" \"ko:ja:th:zh\"" \
+      >> "${IMMODULES_CACHE}"
+  fi
   export GTK_IM_MODULE_FILE="${IMMODULES_CACHE}"
-  if [ -n "${WAYLAND_DISPLAY:-}" ] && [ -z "${GTK_IM_MODULE:-}" ]; then
-    GTK_IM_MODULE=wayland
+fi
+# The wayland immodule only works on GDK's Wayland backend. On X11 (an X11
+# session, GDK_BACKEND=x11, or MANGAYOMI_X11_EMBED=1 which forces x11) the
+# app needs XIM instead; fcitx5/ibus expose an XIM server on the display.
+backend="${GDK_BACKEND%%,*}"
+if [ "${MANGAYOMI_X11_EMBED:-0}" != "0" ] && [ -z "${backend:-}" ]; then
+  backend=x11
+fi
+if [ "${backend:-}" = "x11" ] || { [ -z "${backend:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; }; then
+  if [ -z "${GTK_IM_MODULE:-}" ] || [ "${GTK_IM_MODULE:-}" = "wayland" ]; then
+    GTK_IM_MODULE=xim
     export GTK_IM_MODULE
   fi
+elif [ -n "${WAYLAND_DISPLAY:-}" ] && [ -z "${GTK_IM_MODULE:-}" ]; then
+  GTK_IM_MODULE=wayland
+  export GTK_IM_MODULE
 fi
 exec "${HERE}/usr/bin/mangayomi-glitch" "$@"
 EOF

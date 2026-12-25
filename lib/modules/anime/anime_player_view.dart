@@ -1121,7 +1121,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
     final splitSettingsTv = isTv && _tvSettingsOpen;
     final docked = splitSettingsTv;
     final insets = MediaQuery.viewPaddingOf(context);
-    final Widget player = Stack(
+    final Widget player = X11EmbedHostGlitch(playback: _externalMpvGlitch, child: Stack( // GLITCH: X11 mpv embed rect
       children: [
         if (_videoTextureVisible)
           Video(
@@ -1312,7 +1312,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
             ),
           ),
       ],
-    );
+    ));
     if (!docked) return player;
     // YouTube-style split: video docks left (a single focusable unit — Left
     // from the panel focuses it, Select toggles play/pause), a gap, then the
