@@ -4,8 +4,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mangayomi/glitch/modules/anime/video_enhance_glitch.dart';
 import 'package:mangayomi/glitch/modules/anime/video_enhance_tiles_glitch.dart';
+import 'package:mangayomi/glitch/services/external_mpv_glitch.dart';
 import 'package:mangayomi/glitch/utils/duo_glitch.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shiori/shiori.dart';
 // ignore: depend_on_referenced_packages
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
@@ -112,22 +114,25 @@ void main() {
     expect(tester.getRect(find.byType(DecoratedBox).last).right, 400 - 8);
   });
 
-  testWidgets('frame interpolation lists its levels and their CPU cost', (
+  testWidgets('frame interpolation is two adaptive switches, built-in and MAKO', (
     tester,
   ) async {
     final dir = Directory.systemTemp.createTempSync('video_interp_tile');
-    File('${dir.path}/glitch_frame_interpolation_mode')
-        .writeAsStringSync('minterpolate');
+    File(
+      '${dir.path}/glitch_frame_interpolation_mode',
+    ).writeAsStringSync('framerate');
     final oldPaths = PathProviderPlatform.instance;
     PathProviderPlatform.instance = _Paths(dir.path);
+    ExternalPlayerSettingsGlitch.mako.value = false;
     addTearDown(() {
       PathProviderPlatform.instance = oldPaths;
+      ExternalPlayerSettingsGlitch.mako.value = false;
       dir.deleteSync(recursive: true);
     });
     final container = ProviderContainer();
     addTearDown(container.dispose);
     await tester.runAsync(() async {
-      await container.read(videoInterpolationModeProviderGlitch.future);
+      await container.read(videoInterpolationAdaptiveProviderGlitch.future);
       await container.read(videoUpscaleModeProviderGlitch.future);
     });
     await tester.pumpWidget(
@@ -139,45 +144,42 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Frame interpolation'), findsOneWidget);
-    expect(find.text('High'), findsOneWidget);
+    expect(find.text('Frame interpolation (adaptive)'), findsOneWidget);
     expect(
       find.text(
-        'Motion interpolation to the display refresh · off when the source is faster · high CPU load, steps down under load',
+        'Interpolates up to the display refresh · off when the source is already there · turns off under load',
       ),
       findsOneWidget,
     );
-    await tester.tap(find.text('Frame interpolation'));
-    await tester.pumpAndSettle();
-    expect(find.text('Off'), findsWidgets);
-    expect(find.text('Low'), findsOneWidget);
-    expect(find.text('High'), findsWidgets);
-    expect(
-      find.text(
-        'Frame blending to the display refresh (60Hz→60fps) · off when the source is faster · low CPU load',
-      ),
-      findsOneWidget,
-    );
-    expect(
-      find.text(
-        'Motion interpolation to the display refresh · off when the source is faster · high CPU load, steps down under load',
-      ),
-      findsWidgets,
-    );
-    await tester.tapAt(const Offset(10, 10));
-    await tester.pumpAndSettle();
+    expect(find.text('MAKO frame interpolation (adaptive)'), findsOneWidget);
+    expect(find.text('Low'), findsNothing);
+    expect(find.text('High'), findsNothing);
+    final rows = tester
+        .widgetList<ShioriSwitchRow>(find.byType(ShioriSwitchRow))
+        .toList();
+    expect(rows.length, 2);
+    // The legacy Low value counts as on after the switch to adaptive.
+    expect(rows[0].value, isTrue);
+    expect(rows[1].value, isFalse);
     await tester.runAsync(() async {
+      await ExternalPlayerSettingsGlitch.set(true);
       await container
-          .read(videoInterpolationModeProviderGlitch.notifier)
-          .set(VideoInterpolationModeGlitch.framerate);
+          .read(videoInterpolationAdaptiveProviderGlitch.notifier)
+          .set(false);
     });
     await tester.pumpAndSettle();
-    expect(find.text('Low'), findsOneWidget);
+    final updated = tester
+        .widgetList<ShioriSwitchRow>(find.byType(ShioriSwitchRow))
+        .toList();
+    expect(updated[0].value, isFalse);
+    expect(updated[1].value, isTrue);
     expect(
-      find.text(
-        'Frame blending to the display refresh (60Hz→60fps) · off when the source is faster · low CPU load',
-      ),
-      findsOneWidget,
+      File('${dir.path}/glitch_frame_interpolation_mode').readAsStringSync(),
+      'false',
+    );
+    expect(
+      File('${dir.path}/glitch_external_player_mode').readAsStringSync(),
+      'true',
     );
   });
 }

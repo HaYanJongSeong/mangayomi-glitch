@@ -56,18 +56,15 @@ class VideoStatsGlitch {
       '${ko ? '프레임' : 'fps'} $fps',
       '${ko ? '해상도' : 'size'} $size',
       '${ko ? '업스케일' : 'upscale'} ${upscale.isEmpty ? off : upscale}',
-      if (VideoInterpolationModeGlitch.choices().length > 1)
-        '${ko ? '보간' : 'interp'} ${interpolation.isEmpty ? off : interpolation}',
+      if (interpolation.isNotEmpty)
+        '${ko ? '보간' : 'interp'} $interpolation',
     ];
   }
 }
 
 const frameDoublerLabelGlitch = '@glitchfi';
-String frameDoublerFilterGlitch(
-  VideoInterpolationModeGlitch mode,
-  double sourceFps,
-  double targetFps,
-) => '$frameDoublerLabelGlitch:${mode.filter!(sourceFps, targetFps)}';
+String frameDoublerFilterGlitch(VideoPlatformGlitch platform, double targetFps) =>
+    '$frameDoublerLabelGlitch:${frameInterpolationFilterGlitch(platform, targetFps)}';
 
 const frameDoublerWatchGlitch = Duration(seconds: 4);
 bool frameDoublerOverloadedGlitch(double dropped, double sourceFps) =>
@@ -324,20 +321,21 @@ class VideoEnhanceRuntimeGlitch {
         }, fireImmediately: true),
       );
     }
-    _interpolationSub = ref.listenManual(videoInterpolationModeProviderGlitch, (
-      _,
-      AsyncValue<VideoInterpolationModeGlitch> next,
-    ) {
-      final value = next.asData?.value;
-      if (value != null && value != _wantedInterpolation) {
-        _wantedInterpolation = value;
-        // A new choice retries from the requested level, even after an
-        // automatic downshift on the previous video.
-        _interpolation = value;
-        _doublerRefused = null;
-        apply();
-      }
-    }, fireImmediately: true);
+    _interpolationSub = ref.listenManual(
+      videoInterpolationAdaptiveProviderGlitch,
+      (_, AsyncValue<bool> next) {
+        final value = next.asData?.value;
+        if (value != null && value != _wantedInterpolationAdaptive) {
+          _wantedInterpolationAdaptive = value;
+          // A new choice retries, even after an automatic off on the previous
+          // video.
+          _interpolationAdaptive = value;
+          _doublerRefused = false;
+          apply();
+        }
+      },
+      fireImmediately: true,
+    );
     _modeSub = ref.listenManual(effectiveVideoUpscaleProviderGlitch(sourceId), (
       _,
       AsyncValue<VideoUpscaleModeGlitch> next,
@@ -372,14 +370,11 @@ class VideoEnhanceRuntimeGlitch {
 
   final VideoController? controller;
   final _subs = <ProviderSubscription<AsyncValue<bool>>>[];
-  ProviderSubscription<AsyncValue<VideoInterpolationModeGlitch>>?
-  _interpolationSub;
+  ProviderSubscription<AsyncValue<bool>>? _interpolationSub;
   ProviderSubscription<AsyncValue<VideoUpscaleModeGlitch>>? _modeSub;
   final _wanted = <VideoEnhanceGlitch, bool>{};
-  VideoInterpolationModeGlitch _wantedInterpolation =
-      VideoInterpolationModeGlitch.off;
-  VideoInterpolationModeGlitch _interpolation =
-      VideoInterpolationModeGlitch.off;
+  bool _wantedInterpolationAdaptive = false;
+  bool _interpolationAdaptive = false;
   VideoUpscaleModeGlitch _mode = VideoUpscaleModeGlitch.off;
   final double Function() _displayHz;
   Future<void> _chain = Future.value();
@@ -483,7 +478,6 @@ class VideoEnhanceRuntimeGlitch {
       final shadersNow = await _native.getProperty('glsl-shaders');
       final width = (await number('video-params/w')).toInt();
       final height = (await number('video-params/h')).toInt();
-      final interpolation = _interpolation;
       var outputWidth = 0;
       var outputHeight = 0;
       var scale = 1.0;
@@ -538,11 +532,7 @@ class VideoEnhanceRuntimeGlitch {
                   ? '외부 셰이더'
                   : 'External shaders'
             : '${_mode.title(ko)}$inactive',
-        interpolation: mpvInterpolating
-            ? interpolation.title(ko)
-            : interpolation == VideoInterpolationModeGlitch.off
-            ? ''
-            : '${interpolation.title(ko)}$inactive',
+        interpolation: mpvInterpolating ? (ko ? '적응형' : 'Adaptive') : '',
       );
     } catch (_) {}
   }
@@ -594,7 +584,7 @@ class VideoEnhanceRuntimeGlitch {
           unawaited(_warnInactiveUpscale(mode));
         }
       }
-      _mpvInterpolation = _wantedInterpolation.filter != null;
+      _mpvInterpolation = _wantedInterpolationAdaptive && !_onAndroid;
       unawaited(_syncDoubler());
       if (_mpvInterpolation) await _observeFps();
       await _applyShaders(mode);
@@ -764,7 +754,7 @@ class VideoEnhanceRuntimeGlitch {
 
   bool _doublerAdded = false;
   String _doublerSpec = '';
-  VideoInterpolationModeGlitch? _doublerRefused;
+  bool _doublerRefused = false;
   Future<void> _doublerChain = Future.value();
 
   Future<void> _syncDoubler() => _doublerChain = _doublerChain
@@ -772,13 +762,12 @@ class VideoEnhanceRuntimeGlitch {
       .then((_) => _applyMpvInterpolation());
 
   Future<void> _applyMpvInterpolation() async {
-    final mode = _interpolation;
-    // Target the display refresh rate; when the source already runs at or
-    // above it there is nothing to interpolate, so the filter stays off.
+    // Adaptive: target the display refresh rate; when the source already runs
+    // at or above it there is nothing to interpolate, so the filter stays off.
     final target = frameInterpolationTargetFpsGlitch(_fps, _displayHz());
     final wanted =
-        _mpvInterpolation && _fps > 0 && mode.filter != null && target > 0;
-    final spec = wanted ? frameDoublerFilterGlitch(mode, _fps, target) : '';
+        _mpvInterpolation && _interpolationAdaptive && _fps > 0 && target > 0;
+    final spec = wanted ? frameDoublerFilterGlitch(_platform, target) : '';
     if (_doublerAdded && _doublerSpec != spec) {
       try {
         await _native.command([
@@ -791,7 +780,7 @@ class VideoEnhanceRuntimeGlitch {
     }
     if (!wanted || _doublerAdded) return;
     await (controller?.waitUntilFirstFrameRendered ?? Future.value());
-    if (_closed || mode != _interpolation || !_mpvInterpolation) return;
+    if (_closed || !_interpolationAdaptive || !_mpvInterpolation) return;
     try {
       await _native.command(['vf', 'add', spec], waitForInitialization: false);
       _doublerAdded = true;
@@ -802,15 +791,15 @@ class VideoEnhanceRuntimeGlitch {
         (_) => _watchDoubler(),
       );
     } catch (_) {
-      if (_doublerRefused != mode) {
+      if (!_doublerRefused) {
         botToast(
           _ko
-              ? '이 영상에서는 프레임 보간(${mode.title(true)})을 적용하지 못했습니다.'
-              : 'Frame interpolation (${mode.title(false)}) could not be applied to this video.',
+              ? '이 영상에서는 프레임 보간을 적용하지 못했습니다.'
+              : 'Frame interpolation could not be applied to this video.',
           second: 5,
         );
       }
-      _doublerRefused = mode;
+      _doublerRefused = true;
     }
   }
 
@@ -827,20 +816,14 @@ class VideoEnhanceRuntimeGlitch {
       final dropped = drops - _doublerDrops;
       _doublerDrops = drops;
       if (!frameDoublerOverloadedGlitch(dropped, _fps)) return;
-      final mode = _interpolation;
-      // Step down under load: motion interpolation → frame blending → off.
-      final next = frameInterpolationDownshiftGlitch(mode);
-      _interpolation = next;
+      // Adaptive under load: turn interpolation off for this video.
+      _interpolationAdaptive = false;
       await _syncDoubler();
       if (_closed) return;
       botToast(
-        next == VideoInterpolationModeGlitch.off
-            ? (_ko
-                  ? '프레임 보간(${mode.title(true)})을 껐습니다. 프레임 손실이 많습니다.'
-                  : 'Frame interpolation (${mode.title(false)}) was turned off: too many frames are dropping.')
-            : (_ko
-                  ? '부하가 높아 프레임 보간을 ${next.title(true)} 단계로 낮췄습니다.'
-                  : 'Frame interpolation stepped down to ${next.title(false)}: too many frames are dropping.'),
+        _ko
+            ? '프레임 보간을 껐습니다. 프레임 손실이 많습니다.'
+            : 'Frame interpolation was turned off: too many frames are dropping.',
         second: 5,
       );
     } catch (_) {}
@@ -854,9 +837,9 @@ class VideoEnhanceRuntimeGlitch {
       final changed = parsed > 0 && (parsed - _fps).abs() > 0.5;
       _fps = parsed;
       if (changed) {
-        // A new video starts from the requested level again.
-        _interpolation = _wantedInterpolation;
-        _doublerRefused = null;
+        // A new video starts from the requested adaptive setting again.
+        _interpolationAdaptive = _wantedInterpolationAdaptive;
+        _doublerRefused = false;
       }
       if (_mpvInterpolation) unawaited(Future(_syncDoubler));
     });

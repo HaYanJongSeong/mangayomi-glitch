@@ -97,7 +97,15 @@ bool validLiveSyncGlitchOptionGlitch(String key, dynamic value) {
     case 'video_enhance':
       return value is Map &&
           value.length == 2 + VideoEnhanceGlitch.values.length &&
-          named(value['interpolation'], VideoInterpolationModeGlitch.values) &&
+          (value['interpolation'] is bool ||
+              (value['interpolation'] is String &&
+                  const {
+                    'off',
+                    'adaptive',
+                    'framerate',
+                    'minterpolate',
+                    'vtFrameInterpolation',
+                  }.contains(value['interpolation']))) &&
           named(value['upscale'], VideoUpscaleModeGlitch.values) &&
           VideoEnhanceGlitch.values.every((o) => value[o.name] is bool);
     case 'extension_upscale':

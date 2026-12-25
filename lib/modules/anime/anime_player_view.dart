@@ -861,8 +861,8 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
     );
     if (!mounted || _routeExitInProgress) return;
 
-    // GLITCH: external mpv (Vulkan + MAKO/lsfg) when selected in settings.
-    if (ExternalPlayerSettingsGlitch.mode.value != ExternalPlayerModeGlitch.off &&
+    // GLITCH: external mpv (Vulkan + adaptive MAKO) when turned on in settings.
+    if (ExternalPlayerSettingsGlitch.mako.value &&
         !widget.isTorrent &&
         await _externalMpvGlitch.openEpisode(
           resource: resource,

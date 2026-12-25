@@ -59,80 +59,33 @@ double frameInterpolationTargetFpsGlitch(double sourceFps, double displayHz) {
   return target;
 }
 
-/// Next lower interpolation level when frames start dropping:
-/// motion interpolation → frame blending → off.
-VideoInterpolationModeGlitch frameInterpolationDownshiftGlitch(
-  VideoInterpolationModeGlitch mode,
-) => switch (mode) {
-  VideoInterpolationModeGlitch.minterpolate =>
-    VideoInterpolationModeGlitch.framerate,
-  _ => VideoInterpolationModeGlitch.off,
+/// Adaptive frame interpolation is a single on/off option: desktop blends up
+/// to the display refresh (`framerate`), Apple uses `vt_interpolate`. Android
+/// has no path and hides the tile.
+bool frameInterpolationAdaptiveSupportedGlitch([
+  VideoPlatformGlitch? platform,
+]) => (platform ?? VideoPlatformGlitch.current) != VideoPlatformGlitch.android;
+
+String frameInterpolationFilterGlitch(
+  VideoPlatformGlitch platform,
+  double targetFps,
+) => platform == VideoPlatformGlitch.apple
+    ? 'vt_interpolate'
+    : 'framerate=fps=${targetFps.toStringAsFixed(3)}';
+
+const _frameInterpolationOnGlitch = {
+  'true',
+  'on',
+  'adaptive',
+  'framerate',
+  'minterpolate',
+  'vtFrameInterpolation',
 };
 
-typedef FrameInterpolationFilterGlitch =
-    String Function(double sourceFps, double targetFps);
-
-String _vtInterpolateFilterGlitch(double sourceFps, double targetFps) =>
-    'vt_interpolate';
-String _framerateFilterGlitch(double sourceFps, double targetFps) =>
-    'framerate=fps=${targetFps.toStringAsFixed(3)}';
-String _minterpolateFilterGlitch(double sourceFps, double targetFps) =>
-    'minterpolate=fps=${targetFps.toStringAsFixed(3)}';
-
-enum VideoInterpolationModeGlitch implements UpscaleChoiceGlitch {
-  off(''),
-  vtFrameInterpolation(
-    'VTFrameInterpolation',
-    filter: _vtInterpolateFilterGlitch,
-    platforms: [VideoPlatformGlitch.apple],
-  ),
-  framerate(
-    'FFmpeg framerate',
-    filter: _framerateFilterGlitch,
-    platforms: [VideoPlatformGlitch.windows, VideoPlatformGlitch.linux],
-  ),
-  minterpolate(
-    'FFmpeg minterpolate',
-    filter: _minterpolateFilterGlitch,
-    platforms: [VideoPlatformGlitch.windows, VideoPlatformGlitch.linux],
-  );
-
-  const VideoInterpolationModeGlitch(
-    this._title, {
-    this.filter,
-    this.platforms,
-  });
-  final String _title;
-  final FrameInterpolationFilterGlitch? filter;
-  final List<VideoPlatformGlitch>? platforms;
-
-  static const file = 'glitch_frame_interpolation_mode';
-
-  @override
-  String title(bool ko) => switch (this) {
-    off => upscaleOffTitleGlitch(ko),
-    framerate => ko ? '낮음' : 'Low',
-    minterpolate => ko ? '높음' : 'High',
-    vtFrameInterpolation => _title,
-  };
-
-  /// What the mode does and what it costs, shown under the setting and in the
-  /// picker.
-  String? subtitle(bool ko) => switch (this) {
-    off => null,
-    vtFrameInterpolation => null,
-    framerate => ko
-        ? '프레임 블렌딩 · 화면 주사율에 맞춤(60Hz→60fps) · 원본이 더 빠르면 끔 · CPU 부담 낮음'
-        : 'Frame blending to the display refresh (60Hz→60fps) · off when the source is faster · low CPU load',
-    minterpolate => ko
-        ? '모션 보간 · 화면 주사율에 맞춤 · 원본이 더 빠르면 끔 · CPU 부담 높음 · 부하 시 블렌딩으로 자동 하향'
-        : 'Motion interpolation to the display refresh · off when the source is faster · high CPU load, steps down under load',
-  };
-
-  static List<VideoInterpolationModeGlitch> choices([
-    VideoPlatformGlitch? platform,
-  ]) => _onPlatformGlitch(values, (mode) => mode.platforms, platform);
-}
+/// Reads the on/off switch. Legacy Low/High choices (`framerate`,
+/// `minterpolate`, `vtFrameInterpolation`) count as on; `off` stays off.
+bool decodeFrameInterpolationAdaptiveGlitch(String text) =>
+    _frameInterpolationOnGlitch.contains(text.trim());
 
 enum VideoUpscaleModeGlitch implements UpscaleChoiceGlitch {
   off(''),
@@ -227,16 +180,32 @@ final videoEnhanceProviderGlitch =
       VideoEnhanceGlitch
     >(VideoEnhanceSettingGlitch.new);
 
-final videoInterpolationModeProviderGlitch =
-    AsyncNotifierProvider<
-      VideoModeSettingGlitch<VideoInterpolationModeGlitch>,
-      VideoInterpolationModeGlitch
-    >(
-      () => VideoModeSettingGlitch(
-        VideoInterpolationModeGlitch.file,
-        VideoInterpolationModeGlitch.choices(),
-      ),
+final videoInterpolationAdaptiveProviderGlitch =
+    AsyncNotifierProvider<FrameInterpolationAdaptiveSettingGlitch, bool>(
+      FrameInterpolationAdaptiveSettingGlitch.new,
     );
+
+/// Persisted on/off switch for the built-in adaptive frame interpolation
+/// (`glitch_frame_interpolation_mode`: `true` / `false`).
+class FrameInterpolationAdaptiveSettingGlitch extends AsyncNotifier<bool>
+    with SerialWritesGlitch<bool> {
+  static const file = 'glitch_frame_interpolation_mode';
+
+  @override
+  Future<bool> build() async {
+    try {
+      final text = await (await _settingFileGlitch(file)).readAsString();
+      return decodeFrameInterpolationAdaptiveGlitch(text);
+    } on FileSystemException {
+      return false;
+    }
+  }
+
+  Future<void> set(bool value) => writeGlitch(() async {
+    await writeTextFileGlitch(await _settingFileGlitch(file), '$value');
+    return value;
+  });
+}
 
 final videoUpscaleModeProviderGlitch =
     AsyncNotifierProvider<

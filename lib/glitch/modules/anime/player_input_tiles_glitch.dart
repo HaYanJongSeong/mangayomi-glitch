@@ -3,7 +3,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shiori/shiori.dart';
 import 'package:mangayomi/glitch/providers/player_input_glitch.dart';
-import 'package:mangayomi/glitch/services/external_mpv_glitch.dart';
 import 'package:mangayomi/glitch/utils/toast_glitch.dart';
 
 class PlayerInputTilesGlitch extends ConsumerWidget {
@@ -59,43 +58,6 @@ class PlayerInputTilesGlitch extends ConsumerWidget {
               await save(seekSeconds: seconds);
             }
           },
-        ),
-        ValueListenableBuilder<ExternalPlayerModeGlitch>(
-          valueListenable: ExternalPlayerSettingsGlitch.mode,
-          builder: (context, mode, _) => ShioriSettingRow(
-            title: ko
-                ? '외부 플레이어 (MAKO/lsfg)'
-                : 'External player (MAKO/lsfg)',
-            subtitle: mode == ExternalPlayerModeGlitch.off
-                ? (ko
-                      ? '외부 mpv(Vulkan 출력)로 재생해 MAKO/lsfg 프레임 생성을 씁니다. 앱 내장 플레이어는 OpenGL이라 Vulkan 레이어가 붙지 않습니다.'
-                      : 'Plays in an external mpv (Vulkan output) so MAKO/lsfg frame generation can attach; the embedded player is OpenGL.')
-                : mode.subtitle(ko),
-            trailing: Text(mode.title(ko)),
-            onTap: () async {
-              final picked = await showShioriChoice<ExternalPlayerModeGlitch>(
-                context,
-                title: ko
-                    ? '외부 플레이어 (MAKO/lsfg)'
-                    : 'External player (MAKO/lsfg)',
-                selected: mode,
-                options: [
-                  for (final option in ExternalPlayerModeGlitch.values)
-                    ShioriChoice(
-                      option,
-                      option.title(ko),
-                      subtitle: option.subtitle(ko),
-                    ),
-                ],
-              );
-              if (picked == null || picked == mode) return;
-              try {
-                await ExternalPlayerSettingsGlitch.set(picked);
-              } catch (_) {
-                if (context.mounted) toastSaveFailedGlitch(context);
-              }
-            },
-          ),
         ),
       ],
     );

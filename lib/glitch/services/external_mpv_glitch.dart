@@ -1,11 +1,10 @@
-// GLITCH: external mpv (Vulkan output) with MAKO / lsfg-vk frame generation.
+// GLITCH: external mpv (Vulkan output) with adaptive MAKO frame generation.
 //
 // The embedded player renders through media_kit's OpenGL texture, so Vulkan
 // implicit layers (MAKO Renderer, lsfg-vk) cannot attach to it. This option
 // hands the resolved stream URL to a separate mpv process that outputs with
-// `--vo=gpu --gpu-api=vulkan` and runs under the chosen layer's environment
-// profile. Verified on Miriam with mpv 0.41.0 + MAKO Renderer 5.9.0:
-// 640x360 30 fps → observed_output_fps ≈ 63 (2x).
+// `--vo=gpu --gpu-api=vulkan` and runs under MAKO's adaptive scheduler with
+// the display refresh rate as its target fps.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -15,54 +14,34 @@ import 'package:mangayomi/glitch/services/atomic_json_glitch.dart';
 import 'package:mangayomi/utils/log/logger.dart';
 import 'package:path_provider/path_provider.dart';
 
-enum ExternalPlayerModeGlitch {
-  off,
-  mako,
-  lsfg;
-
-  String title(bool ko) => switch (this) {
-    off => ko ? '끄기' : 'Off',
-    mako => 'MAKO',
-    lsfg => 'lsfg-vk',
-  };
-
-  String? subtitle(bool ko) => switch (this) {
-    off => null,
-    mako => ko
-        ? '외부 mpv · Vulkan 출력 · MAKO Renderer 프레임 생성(2배)'
-        : 'External mpv · Vulkan output · MAKO Renderer frame generation (2×)',
-    lsfg => ko
-        ? '외부 mpv · Vulkan 출력 · lsfg-vk 프레임 생성(2배)'
-        : 'External mpv · Vulkan output · lsfg-vk frame generation (2×)',
-  };
-}
-
-/// Persisted choice for the external player (`glitch_external_player_mode`).
+/// Persisted on/off switch for adaptive MAKO frame generation
+/// (`glitch_external_player_mode`). Legacy `mako` counts as on; legacy
+/// `lsfg`/`off` count as off.
 class ExternalPlayerSettingsGlitch {
   static const fileName = 'glitch_external_player_mode';
-  static final ValueNotifier<ExternalPlayerModeGlitch> mode =
-      ValueNotifier<ExternalPlayerModeGlitch>(ExternalPlayerModeGlitch.off);
+  static final ValueNotifier<bool> mako = ValueNotifier<bool>(false);
 
   static Future<File> _file() async => File(
     '${(await getApplicationSupportDirectory()).path}'
     '${Platform.pathSeparator}$fileName',
   );
 
+  static bool decodeMakoGlitch(String text) {
+    final value = text.trim();
+    return value == 'true' || value == 'on' || value == 'mako';
+  }
+
   static Future<void> load() async {
     try {
-      final text = await (await _file()).readAsString();
-      mode.value = ExternalPlayerModeGlitch.values.firstWhere(
-        (m) => m.name == text.trim(),
-        orElse: () => ExternalPlayerModeGlitch.off,
-      );
+      mako.value = decodeMakoGlitch(await (await _file()).readAsString());
     } catch (_) {
-      mode.value = ExternalPlayerModeGlitch.off;
+      mako.value = false;
     }
   }
 
-  static Future<void> set(ExternalPlayerModeGlitch value) async {
-    await writeTextFileGlitch(await _file(), value.name);
-    mode.value = value;
+  static Future<void> set(bool value) async {
+    await writeTextFileGlitch(await _file(), '$value');
+    mako.value = value;
   }
 }
 
@@ -116,37 +95,29 @@ abstract final class ExternalMpvGlitch {
     return null;
   }
 
-  /// Environment overrides for the chosen frame-generation layer. The parent
-  /// environment is kept (HOME, DISPLAY, WAYLAND_DISPLAY, XDG_*).
-  static Map<String, String> environmentFor(ExternalPlayerModeGlitch mode) {
-    final env = <String, String>{};
-    if (mode == ExternalPlayerModeGlitch.mako) {
-      env.addAll(<String, String>{
-        'ENABLE_MAKO': '1',
-        'MAKO_ENV': '1',
-        'MAKO_FRAME_GENERATION_MODEL': 'mako-fg',
-        'MAKO_FRAME_GENERATION_ENABLED': '1',
-        'MAKO_FRAME_GENERATION_PROVISIONED': '1',
-        'MAKO_MULTIPLIER': '2',
-        'MAKO_FLOW_SCALE': '0.8',
-        'MAKO_FG_MODE': 'balanced',
-        'MAKO_ADAPTIVE': '0',
-        'DISABLE_LSFGVK': '1',
-        'DISABLE_LSFG': '1',
-        'DISABLE_MAKO_SPATIAL_SCALING': '1',
-      });
-    } else if (mode == ExternalPlayerModeGlitch.lsfg) {
-      final home = Platform.environment['HOME'] ?? '';
-      env.addAll(<String, String>{
-        'LSFGVK_ENV': '1',
-        'LSFGVK_DLL_PATH':
-            '$home/.local/share/Steam/steamapps/common/Lossless Scaling/lsfg-vk.dll',
-        'LSFGVK_MULTIPLIER': '2',
-        'LSFGVK_FLOW_SCALE': '0.8',
-        'DISABLE_MAKO': '1',
-      });
-    }
-    return env;
+  /// Environment overrides for adaptive MAKO frame generation targeting
+  /// [targetFps] (the display refresh rate). MAKO's adaptive scheduler picks
+  /// the multiplier and sheds load by itself; no fixed multiplier is passed.
+  /// The parent environment is kept (HOME, DISPLAY, WAYLAND_DISPLAY, XDG_*).
+  static Map<String, String> environmentFor({double targetFps = 60}) {
+    final fps = targetFps.isFinite && targetFps >= 30 && targetFps <= 240
+        ? targetFps.round()
+        : 60;
+    return <String, String>{
+      'ENABLE_MAKO': '1',
+      'MAKO_ENV': '1',
+      'MAKO_FRAME_GENERATION_MODEL': 'mako-fg',
+      'MAKO_FRAME_GENERATION_ENABLED': '1',
+      'MAKO_FRAME_GENERATION_PROVISIONED': '1',
+      'MAKO_ADAPTIVE': '1',
+      'MAKO_TARGET_FPS': '$fps',
+      'MAKO_ADAPTIVE_TARGET_REFRESH_RATE': '0',
+      'MAKO_FLOW_SCALE': '0.8',
+      'MAKO_FG_MODE': 'balanced',
+      'DISABLE_LSFGVK': '1',
+      'DISABLE_LSFG': '1',
+      'DISABLE_MAKO_SPATIAL_SCALING': '1',
+    };
   }
 
   static List<String> argumentsFor({
@@ -196,16 +167,16 @@ abstract final class ExternalMpvGlitch {
     return args;
   }
 
-  /// Starts external mpv for [url]. Returns null when no mpv is installed.
+  /// Starts external mpv for [url] with adaptive MAKO targeting [targetFps].
+  /// Returns null when no mpv is installed.
   static Future<ExternalMpvSessionGlitch?> launch({
-    required ExternalPlayerModeGlitch mode,
     required String url,
     Map<String, String>? headers,
     Duration start = Duration.zero,
     String? title,
+    double targetFps = 60,
     void Function(Duration position)? onPosition,
   }) async {
-    if (mode == ExternalPlayerModeGlitch.off) return null;
     final mpv = findMpv();
     if (mpv == null) {
       AppLogger.log(
@@ -227,7 +198,7 @@ abstract final class ExternalMpvGlitch {
     final process = await Process.start(
       mpv,
       args,
-      environment: environmentFor(mode),
+      environment: environmentFor(targetFps: targetFps),
     );
     // Drain the pipes so a chatty mpv can never block on a full buffer.
     unawaited(process.stdout.drain<void>().catchError((_) {}));

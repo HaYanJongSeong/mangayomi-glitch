@@ -1200,8 +1200,8 @@ void main() {
           .read(downloadUpscaleProviderGlitch.notifier)
           .set(MangaUpscaleModeGlitch.waifu2x);
       await container
-          .read(videoInterpolationModeProviderGlitch.notifier)
-          .set(VideoInterpolationModeGlitch.framerate);
+          .read(videoInterpolationAdaptiveProviderGlitch.notifier)
+          .set(true);
       await container
           .read(extensionMangaUpscaleProviderGlitch.notifier)
           .replaceModes({42: MangaUpscaleModeGlitch.remote});
@@ -1239,8 +1239,8 @@ void main() {
         MangaUpscaleModeGlitch.waifu2x,
       );
       expect(
-        await container.read(videoInterpolationModeProviderGlitch.future),
-        VideoInterpolationModeGlitch.framerate,
+        await container.read(videoInterpolationAdaptiveProviderGlitch.future),
+        true,
       );
       expect(await container.read(extensionMangaUpscaleProviderGlitch.future), {
         42: MangaUpscaleModeGlitch.remote,

@@ -93,11 +93,11 @@ instance for the layer to hook.
    layer logged `Loaded lsfg-vk layer version 2.0.0`, `Hooked new Vulkan
    instance creation`, `Hooked new Vulkan device creation` and `Hooked new
    Vulkan swapchain creation` for that mpv swapchain. The app now ships this
-   as Glitch › Player › **External player (MAKO/lsfg)**: it launches a
-   separate mpv with Vulkan output under the MAKO or lsfg-vk environment
-   profile (see `docs/frame-interpolation.md`). Verified with mpv 0.41.0 +
-   MAKO Renderer 5.9.0: 30 fps → 60 fps. It loses in-app overlays/controls
-   over the video surface.
+   as Glitch › Upscale › Anime › **MAKO frame interpolation (adaptive)**: it
+   launches a separate mpv with Vulkan output under MAKO's adaptive scheduler
+   (see `docs/frame-interpolation.md`). Verified with mpv 0.41.0 +
+   MAKO Renderer 5.9.0: 30 fps source, target 60 fps → adaptive ramp to 60 fps.
+   It loses in-app overlays/controls over the video surface.
 3. **Wait for / track upstream Flutter Linux Vulkan.** When a Flutter release
    ships the opt-in GTK Vulkan embedder, re-run the checks above with
    `--impeller-backend=vulkan` (or the released equivalent) and then attach

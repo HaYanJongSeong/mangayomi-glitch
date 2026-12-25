@@ -88,11 +88,21 @@ void main() {
       ],
       [2, 1, 3, 4, 8],
     );
-    String frames(VideoPlatformGlitch p) =>
-        VideoInterpolationModeGlitch.choices(p).map((m) => m.name).join(',');
-    expect(frames(.apple), 'off,vtFrameInterpolation');
-    expect(frames(.windows), 'off,framerate');
-    expect(frames(.linux), 'off,framerate');
-    expect(frames(.android), 'off');
+    expect(
+      frameInterpolationAdaptiveSupportedGlitch(VideoPlatformGlitch.apple),
+      true,
+    );
+    expect(
+      frameInterpolationAdaptiveSupportedGlitch(VideoPlatformGlitch.windows),
+      true,
+    );
+    expect(
+      frameInterpolationAdaptiveSupportedGlitch(VideoPlatformGlitch.linux),
+      true,
+    );
+    expect(
+      frameInterpolationAdaptiveSupportedGlitch(VideoPlatformGlitch.android),
+      false,
+    );
   });
 }

@@ -445,27 +445,15 @@ void main() {
 
   test('frame doubler filter targets the display refresh under our label', () {
     expect(
-      frameDoublerFilterGlitch(
-        VideoInterpolationModeGlitch.framerate,
-        23.976,
-        60,
-      ),
+      frameDoublerFilterGlitch(VideoPlatformGlitch.linux, 60),
       '@glitchfi:framerate=fps=60.000',
     );
     expect(
-      frameDoublerFilterGlitch(
-        VideoInterpolationModeGlitch.minterpolate,
-        23.976,
-        60,
-      ),
-      '@glitchfi:minterpolate=fps=60.000',
+      frameDoublerFilterGlitch(VideoPlatformGlitch.windows, 144),
+      '@glitchfi:framerate=fps=144.000',
     );
     expect(
-      frameDoublerFilterGlitch(
-        VideoInterpolationModeGlitch.vtFrameInterpolation,
-        30,
-        60,
-      ),
+      frameDoublerFilterGlitch(VideoPlatformGlitch.apple, 60),
       '@glitchfi:vt_interpolate',
     );
   });
@@ -485,35 +473,46 @@ void main() {
     expect(displayRefreshRateGlitch(reported: 144), 144);
     expect(displayRefreshRateGlitch(reported: 0), 60);
     expect(displayRefreshRateGlitch(reported: 500), 60);
-    // Under load: motion interpolation steps down to blending, then off.
-    expect(
-      frameInterpolationDownshiftGlitch(VideoInterpolationModeGlitch.minterpolate),
-      VideoInterpolationModeGlitch.framerate,
-    );
-    expect(
-      frameInterpolationDownshiftGlitch(VideoInterpolationModeGlitch.framerate),
-      VideoInterpolationModeGlitch.off,
-    );
+    // Legacy Low/High values stay on after the adaptive switch migration.
+    for (final on in [
+      'true',
+      'on',
+      'adaptive',
+      'framerate',
+      'minterpolate',
+      'vtFrameInterpolation',
+    ]) {
+      expect(decodeFrameInterpolationAdaptiveGlitch(on), isTrue, reason: on);
+    }
+    for (final off in ['false', 'off', '']) {
+      expect(decodeFrameInterpolationAdaptiveGlitch(off), isFalse, reason: off);
+    }
   });
 
-  test('frame interpolation levels say what they cost', () {
-    expect(VideoInterpolationModeGlitch.off.title(true), '끄기');
-    expect(VideoInterpolationModeGlitch.framerate.title(true), '낮음');
-    expect(VideoInterpolationModeGlitch.minterpolate.title(true), '높음');
-    expect(VideoInterpolationModeGlitch.framerate.title(false), 'Low');
-    expect(VideoInterpolationModeGlitch.minterpolate.title(false), 'High');
-    expect(VideoInterpolationModeGlitch.off.subtitle(true), isNull);
+  test('adaptive interpolation is a single option off Android', () {
     expect(
-      VideoInterpolationModeGlitch.framerate.subtitle(true),
-      contains('CPU 부담 낮음'),
+      frameInterpolationAdaptiveSupportedGlitch(VideoPlatformGlitch.linux),
+      isTrue,
     );
     expect(
-      VideoInterpolationModeGlitch.minterpolate.subtitle(true),
-      contains('CPU 부담 높음'),
+      frameInterpolationAdaptiveSupportedGlitch(VideoPlatformGlitch.windows),
+      isTrue,
     );
     expect(
-      VideoInterpolationModeGlitch.minterpolate.subtitle(false),
-      contains('high CPU load'),
+      frameInterpolationAdaptiveSupportedGlitch(VideoPlatformGlitch.apple),
+      isTrue,
+    );
+    expect(
+      frameInterpolationAdaptiveSupportedGlitch(VideoPlatformGlitch.android),
+      isFalse,
+    );
+    expect(
+      frameInterpolationFilterGlitch(VideoPlatformGlitch.linux, 60),
+      'framerate=fps=60.000',
+    );
+    expect(
+      frameInterpolationFilterGlitch(VideoPlatformGlitch.apple, 60),
+      'vt_interpolate',
     );
   });
 
@@ -545,37 +544,8 @@ void main() {
     expect(frameDoublerOverloadedGlitch(500, 0), isFalse);
   });
 
-  test(
-    'every interpolation runs as an mpv filter, ahead of any enlargement',
-    () {
-      for (final mode in VideoInterpolationModeGlitch.values) {
-        expect(mode.filter == null, mode == VideoInterpolationModeGlitch.off);
-      }
-    },
-  );
-
-  test('interpolation choices per platform', () {
-    expect(VideoInterpolationModeGlitch.choices(VideoPlatformGlitch.apple), [
-      VideoInterpolationModeGlitch.off,
-      VideoInterpolationModeGlitch.vtFrameInterpolation,
-    ]);
-    expect(VideoInterpolationModeGlitch.choices(VideoPlatformGlitch.windows), [
-      VideoInterpolationModeGlitch.off,
-      VideoInterpolationModeGlitch.framerate,
-      VideoInterpolationModeGlitch.minterpolate,
-    ]);
-    expect(VideoInterpolationModeGlitch.choices(VideoPlatformGlitch.linux), [
-      VideoInterpolationModeGlitch.off,
-      VideoInterpolationModeGlitch.framerate,
-      VideoInterpolationModeGlitch.minterpolate,
-    ]);
-    expect(VideoInterpolationModeGlitch.choices(VideoPlatformGlitch.android), [
-      VideoInterpolationModeGlitch.off,
-    ]);
-  });
-
   testWidgets(
-    'frame interpolation adds its mode filter on playback and swaps it live',
+    'adaptive frame interpolation applies its filter on playback and reacts to the source',
     (tester) async {
       final dir = Directory.systemTemp.createTempSync('video_interp_glitch');
       final oldPaths = PathProviderPlatform.instance;
@@ -599,7 +569,7 @@ void main() {
       );
       await tester.runAsync(() async {
         final player = _VfPlayer();
-        await ref.read(videoInterpolationModeProviderGlitch.future);
+        await ref.read(videoInterpolationAdaptiveProviderGlitch.future);
         final runtime = VideoEnhanceRuntimeGlitch(
           ref,
           player,
@@ -614,8 +584,8 @@ void main() {
         }
 
         await ref
-            .read(videoInterpolationModeProviderGlitch.notifier)
-            .set(VideoInterpolationModeGlitch.framerate);
+            .read(videoInterpolationAdaptiveProviderGlitch.notifier)
+            .set(true);
         await until(() => player.platform.callbacks.containsKey('container-fps'));
         await player.platform.callbacks['container-fps']!('30.000000');
         await until(() => player.platform.values['vf'] != null);
@@ -642,26 +612,8 @@ void main() {
         );
 
         await ref
-            .read(videoInterpolationModeProviderGlitch.notifier)
-            .set(VideoInterpolationModeGlitch.minterpolate);
-        await until(
-          () =>
-              player.platform.values['vf'] ==
-              '@glitchfi:minterpolate=fps=60.000',
-        );
-        expect(
-          player.platform.values['vf'],
-          '@glitchfi:minterpolate=fps=60.000',
-        );
-        expect(player.platform.commands.last, [
-          'vf',
-          'add',
-          '@glitchfi:minterpolate=fps=60.000',
-        ]);
-
-        await ref
-            .read(videoInterpolationModeProviderGlitch.notifier)
-            .set(VideoInterpolationModeGlitch.off);
+            .read(videoInterpolationAdaptiveProviderGlitch.notifier)
+            .set(false);
         await until(() => player.platform.values['vf'] == '');
         expect(player.platform.values['vf'], '');
         expect(player.platform.commands.last, ['vf', 'remove', '@glitchfi']);
@@ -703,7 +655,6 @@ void main() {
       'fps 24',
       'size 1920×1080',
       'upscale off',
-      'interp off',
     ]);
   });
 

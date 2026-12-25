@@ -58,8 +58,8 @@ void main() {
     'legacy upscale and interpolation do not change device choices',
     () async {
       await container
-          .read(videoInterpolationModeProviderGlitch.notifier)
-          .set(VideoInterpolationModeGlitch.vtFrameInterpolation);
+          .read(videoInterpolationAdaptiveProviderGlitch.notifier)
+          .set(true);
       await container
           .read(videoUpscaleModeProviderGlitch.notifier)
           .set(VideoUpscaleModeGlitch.anime4k);
@@ -88,8 +88,8 @@ void main() {
         ),
       );
       expect(
-        await container.read(videoInterpolationModeProviderGlitch.future),
-        VideoInterpolationModeGlitch.vtFrameInterpolation,
+        await container.read(videoInterpolationAdaptiveProviderGlitch.future),
+        isTrue,
       );
       expect(
         await container.read(videoUpscaleModeProviderGlitch.future),

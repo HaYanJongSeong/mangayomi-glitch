@@ -23,7 +23,7 @@ import 'package:mangayomi/services/isolate_service.dart';
 void postLaunchGlitch() {
   WidgetsBinding.instance.addPostFrameCallback((_) {
     GamepadGlitch.start(); // GLITCH: Linux gamepad → app-wide key navigation
-    unawaited(ExternalPlayerSettingsGlitch.load()); // GLITCH: external mpv (MAKO/lsfg)
+    unawaited(ExternalPlayerSettingsGlitch.load()); // GLITCH: external mpv (adaptive MAKO)
     unawaited(acknowledgeDesktopUpdateGlitch());
     unawaited(getIsolateService.warmUpGlitch());
     unawaited(NovelDefaultsGlitch.load());

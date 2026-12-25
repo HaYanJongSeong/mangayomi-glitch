@@ -1,129 +1,125 @@
-# Frame interpolation (mpv video filter + external mpv MAKO/lsfg)
+# Frame interpolation (adaptive built-in + adaptive MAKO)
 
-The desktop player can raise the frame rate of a video from Settings › Glitch ›
-Anime › **Frame interpolation** (`프레임 보간`). The setting is stored as
-`glitch_frame_interpolation_mode` next to the other Glitch settings, so it is
-included in backups and Live Sync like the upscale mode.
+There are two independent on/off switches under Settings › Glitch › Upscale ›
+Anime (also shown in the player's Glitch tab):
 
-| Choice | Value | mpv filter | Cost |
-| --- | --- | --- | --- |
-| Off | `off` | – | – |
-| Low (frame blending) | `framerate` | `@glitchfi:framerate=fps=<target>` | low (CPU, slice-threaded) |
-| High (motion interpolation) | `minterpolate` | `@glitchfi:minterpolate=fps=<target>` | high (CPU, single-threaded) |
+| Switch | Stored as | What it runs |
+| --- | --- | --- |
+| **Frame interpolation (adaptive)** / `프레임 보간 (적응형)` | `glitch_frame_interpolation_mode` (`true`/`false`) | Built-in mpv `vf` filter; desktop blends (`framerate`), Apple uses `vt_interpolate` |
+| **MAKO frame interpolation (adaptive)** / `MAKO 프레임 보간 (적응형)` | `glitch_external_player_mode` (`true`/`false`) | External mpv (Vulkan output) with MAKO's adaptive frame generation |
 
-Apple keeps its existing `VTFrameInterpolation` choice. Android is not offered a
-frame interpolation choice (the tile is hidden when a platform has only Off).
+There are no Low/High levels and no multiplier or tier to pick. Android hides
+the built-in toggle. Legacy saved values migrate: `framerate`, `minterpolate`
+and `vtFrameInterpolation` count as **on** (`off` stays off); legacy
+`glitch_external_player_mode` values `mako` count as on, `lsfg` and `off` as
+off. `settings backup` includes both files.
 
-The picker shows what each level does and what it costs under the setting row
-and on every option. The overlay stats (`Overlay stats` / `오버레이 통계`) show
-the active level, or `(inactive)` when the filter is not running.
+## Shared adaptive rule: target the display refresh rate
 
-## Adaptive target: the display refresh rate
-
-The output fps is **not** a fixed 2×. It is the display refresh rate reported
+The output target is **not** a fixed 2×. It is the display refresh rate reported
 by Flutter (`Display.refreshRate`, rounded; fallback 60 Hz when missing or
 outside 30–240 Hz):
 
 * 60 Hz display → target 60 fps (30 fps source → 60, 24 fps source → 60);
 * 120 Hz display → target 120 fps; 144 Hz → 144 fps;
 * source already at or above the target (for example 60 fps on 60 Hz, or
-  59.94 fps) → **interpolation is off** (the filter is removed, no toast);
-* source fps is read from mpv's `container-fps`; the filter is re-evaluated
-  when it changes (new video).
+  59.94 fps) → **nothing happens** (built-in: no filter is added; MAKO:
+  adaptive target needs no generated frames).
 
 Pure helpers in `lib/glitch/providers/video_enhance_glitch.dart`:
 `displayRefreshRateGlitch`, `frameInterpolationTargetFpsGlitch`,
-`frameInterpolationDownshiftGlitch`.
+`frameInterpolationAdaptiveSupportedGlitch`, `frameInterpolationFilterGlitch`,
+`decodeFrameInterpolationAdaptiveGlitch`.
 
-## How it is applied
+## Built-in adaptive filter
 
 `VideoEnhanceRuntimeGlitch` (`lib/glitch/modules/anime/video_enhance_glitch.dart`)
-listens to `videoInterpolationModeProviderGlitch` and to mpv's `container-fps`.
-When a mode with a filter is selected and the target is above the source, after
-the first frame it runs the mpv command
+listens to `videoInterpolationAdaptiveProviderGlitch` and to mpv's
+`container-fps`. When the switch is on and the target is above the source fps,
+after the first frame it runs
 
 ```
-vf add @glitchfi:<filter>          # fps = display refresh rate
+vf add @glitchfi:framerate=fps=<display Hz>     # Apple: @glitchfi:vt_interpolate
 ```
 
-and removes it with `vf remove @glitchfi` when the mode changes, is turned
-off, or the source is already at/above the target. The `@glitchfi` label keeps
-any other `vf` chain entries (for example from `mpv.conf`) intact; the filter
-is inserted at the end of the chain, before libmpv's own conversion. Direct
-`setProperty` of `vf` is avoided because it would replace an external filter
-list.
+and removes it with `vf remove @glitchfi` when the switch is turned off, the
+source is already at/above the target, or the video changes. The `@glitchfi`
+label keeps any other `vf` chain entries (for example from `mpv.conf`) intact;
+the filter is inserted at the end of the chain, before libmpv's own conversion.
+Direct `setProperty` of `vf` is avoided because it would replace an external
+filter list.
 
-If mpv rejects the filter (for example on a build without
-`libavfilter`/the filter, or for an unsupported mode), a toast says the mode
-could not be applied instead of failing silently.
+Frame blending (`framerate`) is used because it is the only CPU filter that is
+safe in realtime; measured `minterpolate` (motion compensated, single threaded)
+was 0.58× realtime at 640×360 and 0.13× at 720p, so offering it as the adaptive
+default would freeze playback before any load guard could react. If mpv rejects
+the filter, a toast says frame interpolation could not be applied.
 
-### Overload guard and automatic downshift
+### Overload guard (automatic load handling)
 
 The guard watches `frame-drop-count` over a 4 second window. If the number of
-dropped frames reaches `source fps × 4` (120 at 30 fps), the level steps down
-automatically:
+dropped frames reaches `source fps × 4` (120 at 30 fps), adaptive interpolation
+turns itself off for that video with a toast. A new video (changed
+`container-fps`) or turning the switch off and on again retries. The overlay
+stats (`Overlay stats` / `오버레이 통계`) show `Adaptive` / `적응형` while the
+filter is running, and the source → shown fps line when they differ.
 
-* High (`minterpolate`) → Low (`framerate`), with a toast;
-* Low (`framerate`) → Off, with a toast.
-
-A new video (changed `container-fps`) or a new pick in the setting retries
-from the requested level. The overlay stats show the level actually running.
-
-## External mpv: MAKO / lsfg-vk frame generation
+## MAKO adaptive (external mpv)
 
 `lsfg-vk` and MAKO Renderer are Vulkan implicit layers, so they only see a
 Vulkan swapchain. The Linux app renders Flutter with Impeller's OpenGLES
 backend and `media_kit_video` renders libmpv through its OpenGL render API into
-a Flutter texture (EGL/FBO, `vo: libmpv`). There is no Vulkan swapchain, so a
-Vulkan layer cannot attach to the embedded player (verified with `LSFGVK_ENV=1`:
-the app starts with `Using the Impeller rendering backend (OpenGLESSDF)` and
-never creates a lsfg-vk log).
+a Flutter texture — there is no Vulkan swapchain, so a Vulkan layer cannot
+attach to the embedded player. The MAKO switch therefore uses an external mpv:
 
-Because of that, the app offers an **external mpv** path:
-
-Settings › Glitch › Player › **External player (MAKO/lsfg)**
-(`glitch_external_player_mode`: `off` / `mako` / `lsfg`).
-
-When set, `AnimePlayerView._openMedia` resolves the stream URL and headers as
-usual (including the HLS proxy and Mihon roots), then hands them to a separate
-mpv process instead of opening the embedded player:
-
-* executable lookup: `MANGAYOMI_MPV`, `~/.local/bin/mpv`, `/usr/bin/mpv`,
+* When on, `AnimePlayerView._openMedia` resolves the stream URL and headers as
+  usual (including the HLS proxy and Mihon roots) and hands them to a separate
+  mpv process instead of opening the embedded player. Torrent playback stays
+  in the app.
+* Executable lookup: `MANGAYOMI_MPV`, `~/.local/bin/mpv`, `/usr/bin/mpv`,
   `/usr/local/bin/mpv`, then `PATH`; if none is found the app toasts and falls
-  back to the in-app player;
-* arguments: `--no-config --force-window=yes --keep-open=no --vo=gpu
+  back to the in-app player.
+* Arguments: `--no-config --force-window=yes --keep-open=no --vo=gpu
   --gpu-api=vulkan --gpu-context=x11vk` (or `waylandvk` when `DISPLAY` is
   empty) `--hwdec=auto-safe --osc=yes --osd-level=1 --title=... --start=<pos>
   --input-ipc-server=<socket>`, plus `--user-agent`, `--referrer` and
-  `--http-header-fields` from the stream headers;
-* environment for **MAKO**: `ENABLE_MAKO=1 MAKO_ENV=1
-  MAKO_FRAME_GENERATION_MODEL=mako-fg MAKO_FRAME_GENERATION_ENABLED=1
-  MAKO_FRAME_GENERATION_PROVISIONED=1 MAKO_MULTIPLIER=2 MAKO_FLOW_SCALE=0.8
-  MAKO_FG_MODE=balanced MAKO_ADAPTIVE=0 DISABLE_LSFGVK=1 DISABLE_LSFG=1
-  DISABLE_MAKO_SPATIAL_SCALING=1`;
-* environment for **lsfg-vk**: `LSFGVK_ENV=1 LSFGVK_DLL_PATH=<Lossless
-  Scaling/lsfg-vk.dll> LSFGVK_MULTIPLIER=2 LSFGVK_FLOW_SCALE=0.8
-  DISABLE_MAKO=1`;
-* the app reads `time-pos` from mpv's IPC socket (`observe_property`), updates
+  `--http-header-fields` from the stream headers.
+* Environment (`ExternalMpvGlitch.environmentFor(targetFps: displayHz)`):
+  `ENABLE_MAKO=1 MAKO_ENV=1 MAKO_FRAME_GENERATION_MODEL=mako-fg
+  MAKO_FRAME_GENERATION_ENABLED=1 MAKO_FRAME_GENERATION_PROVISIONED=1
+  MAKO_ADAPTIVE=1 MAKO_TARGET_FPS=<display Hz>
+  MAKO_ADAPTIVE_TARGET_REFRESH_RATE=0 MAKO_FLOW_SCALE=0.8
+  MAKO_FG_MODE=balanced DISABLE_LSFGVK=1 DISABLE_LSFG=1
+  DISABLE_MAKO_SPATIAL_SCALING=1`.
+  No `MAKO_MULTIPLIER` is passed: MAKO's adaptive scheduler chooses the
+  multiplier needed to reach the target (up to its own 3× default cap) and
+  sheds load automatically when the GPU cannot keep up. The app passes the
+  display refresh rate so the target is the same 60/120/144 Hz rule as the
+  built-in path, even when MAKO cannot read the display itself.
+* The app reads `time-pos` from mpv's IPC socket (`observe_property`), updates
   the in-app position, and saves the last position when mpv exits; closing the
-  player or changing episode kills the mpv process.
+  player or changing episode kills the mpv process. lsfg-vk was removed from
+  the UI in favour of MAKO.
 
 ### Verified on Miriam (2026-12-26)
 
-* mpv 0.41.0 (Fedora 45 RPM, extracted to
+* mpv 0.41.0 (Fedora RPM, extracted to
   `~/ShareDrive/Hermes/.hermes/tools/mpv/root` with its private libs
   `libmujs`, `liblua-5.1`, `libuchardet`, `libXpresent`; wrapper
   `~/ShareDrive/Hermes/.hermes/tools/mpv/mpv` symlinked as `~/.local/bin/mpv`).
-* MAKO Renderer 5.9.0 / MAKO FG V1.34, RTX 3070, Xvfb, 640×360 30 fps sample:
-  `MAKO Renderer: render layer active`, `operation=fixed-plan base_fps=30.0015
-  multiplier=2 observed_output_fps=60.0029`.
-* The exact app command line (including `--start=1.000`,
-  `--input-ipc-server`, `--osc=yes`, `--hwdec=auto-safe`) was run under Xvfb:
-  MAKO active, 30 → 60 fps, and 130 `time-pos` IPC samples were received.
-* lsfg-vk 2.0.0 is installed (`~/.local/bin/lsfg-run`), but the Lossless
-  Scaling folder currently has no `lsfg-vk.dll` (Steam updated to the original
-  app), so the lsfg mode could not be exercised end to end; the environment
-  path is the same one verified earlier with vkcube.
+* MAKO Renderer 5.9.0 / MAKO FG V1.34, RTX 3070, Xvfb, with the exact adaptive
+  environment above (`MAKO_ADAPTIVE=1 MAKO_TARGET_FPS=60
+  MAKO_ADAPTIVE_TARGET_REFRESH_RATE=0`):
+  `target-driven frame generation enabled; mode=adaptive, target=60 fps,
+  maximum multiplier=3x`; after the 3 s stabilization window it logged
+  `operation=adaptive-ramp ... generated_limit=1` and
+  `adaptive-ramp-accepted ... previous_output_fps=30.0004
+  current_output_fps=60` for the 640×360 30 fps sample.
+* Xvfb caps presentation at ~30 fps, so a 60 fps source could not be presented
+  above 30 fps there; the "source at/above the target generates no frames"
+  case is handled by MAKO's target-driven scheduler (target 60, base 60 → no
+  generated outputs) and by `frameInterpolationTargetFpsGlitch` for the
+  built-in path (unit tested).
 
 ### Limitations of the external path
 
@@ -134,43 +130,24 @@ mpv process instead of opening the embedded player:
 * Torrent playback stays in the in-app player.
 * The external window is not embedded; the app's player screen stays behind
   it and shows no video while mpv runs.
-* MAKO/lsfg are 2× fixed multipliers in this path; the adaptive display-refresh
-  target applies to the in-app mpv filters above.
 
-## Measured cost (in-app filters)
+## Measured cost (in-app filters, 2026-12-25)
 
-Measured on 2026-12-25 on the Miriam desktop (AMD Ryzen 5 5600X, 12 threads),
-using the `libmpv.so.2` bundled in the 0.9.666 AppImage, `vo=null`, `--untimed`,
+Measured on the Miriam desktop (AMD Ryzen 5 5600X, 12 threads), using the
+`libmpv.so.2` bundled in the 0.9.666 AppImage, `vo=null`, `--untimed`,
 `testsrc2` H.264 samples; timings are wall clock for the whole clip (CPU time
 was ~1 core for minterpolate):
 
-| Sample | Off | Low (`framerate`) | High (`minterpolate`, default `mi_mode=mci`) | `minterpolate`, `mi_mode=blend` |
+| Sample | Off | `framerate` (blend) | `minterpolate` (motion) | `minterpolate`, `mi_mode=blend` |
 | --- | --- | --- | --- | --- |
 | 640×360, 30 fps, 8 s | 0.078 s (103× realtime) | 0.056 s (142×) | 13.68 s (0.58× realtime) | 0.275 s (29×) |
-| 1280×720, 30 fps, 3 s | 0.081 s (37×) | 0.060 s (50×) | 23.07 s (0.13× realtime) | – |
+| 1280×720, 30 fps, 3 s | 0.081 s (37×) | 0.060 s (50×) | 23.07 s (0.13×) | – |
 
-Realtime playback (`--untimed=no`, 640×360 30 fps): Low reports
-`estimated-vf-fps=60.000` and `frame-drop-count=0`; High also reports 60 fps but
-the drop counter climbs to ~124 after 5.5 s (the 4 s guard sees roughly 90–120
-drops and steps down). At 720p High is much worse.
-
-Practical guidance: **Low** is safe for realtime playback (it blends adjacent
-frames; it is not motion compensated). **High** uses FFmpeg's motion-compensated
-interpolation and is single-threaded, so it is only usable on low-resolution
-material on a fast core; the UI marks it as high CPU load and the overload
-guard steps it down when frames start dropping.
-
-## Limitations (in-app filters)
-
-* Motion estimation is CPU-only (FFmpeg `minterpolate`); the GPU is not used by
-  the filter. `lsfg-vk`/MAKO cannot be attached to the player's OpenGL texture
-  — use the external mpv option for that.
-* High is not recommended above ~360p–480p on current desktop CPUs; expect it
-  to step down at 720p and above.
-* Combinations with external `mpv.conf` `vf` filters and shader upscales were
-  not exhaustively tested; the labeled `vf add`/`remove` only touches its own
-  entry. (Shaders use `glsl-shaders`, a separate chain.)
-* Android has no such setting; Apple uses `VTFrameInterpolation` instead.
+Realtime playback (`--untimed=no`, 640×360 30 fps): `framerate` reports
+`estimated-vf-fps=60.000` and `frame-drop-count=0`; `minterpolate` also reports
+60 fps but the drop counter climbs to ~124 after 5.5 s and at 720p it is much
+worse. That is why the adaptive option uses `framerate` by default; there is no
+motion-interpolated level to select.
 
 ## Verification
 
@@ -179,14 +156,13 @@ flutter test test/glitch/modules/anime/video_enhance_glitch_test.dart \
   test/glitch/modules/anime/video_enhance_tiles_glitch_test.dart \
   test/glitch/services/external_mpv_glitch_test.dart
 flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
-flutter build linux --debug --no-pub
+flutter build linux --release --no-pub
 ```
 
-The unit/widget tests cover filter strings, the display-refresh target
-(60/120/144 Hz, source at/above target → off), the downshift ladder,
-per-platform choices, localized labels and cost text, the row/picker UI, and a
-runtime test that applies the filter on playback
-(`vf add @glitchfi:minterpolate=fps=60.000`), removes it when the source is
-60 fps on a 60 Hz display, swaps it live and removes it when turned off. The
-external mpv environment/argument builders are unit-tested; the mpv + MAKO
-command line was verified under Xvfb as described above.
+The unit/widget tests cover the filter strings, the display-refresh target
+(60/120/144 Hz, source at/above target → off), the on/off switch labels and
+tiles, legacy value migration, the external mpv adaptive environment/argument
+builders, and a runtime test that adds the filter on playback, removes it for
+a 60 fps source on 60 Hz, re-adds it for 30 fps and removes it when the switch
+is turned off. The adaptive MAKO command line was verified under Xvfb as
+described above.

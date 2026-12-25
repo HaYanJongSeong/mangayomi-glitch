@@ -122,7 +122,7 @@ Future<void> restoreGlitchSettingsGlitch(
     browseLayoutProviderGlitch,
     novelDownloadAheadProviderGlitch,
     animeDownloadAheadProviderGlitch,
-    videoInterpolationModeProviderGlitch,
+    videoInterpolationAdaptiveProviderGlitch,
     videoUpscaleModeProviderGlitch,
     videoEnhanceProviderGlitch,
     liveSyncSettingsProviderGlitch,

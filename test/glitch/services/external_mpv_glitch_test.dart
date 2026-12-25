@@ -2,30 +2,53 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mangayomi/glitch/services/external_mpv_glitch.dart';
 
 void main() {
-  test('MAKO environment enables the layer and disables lsfg', () {
-    final env = ExternalMpvGlitch.environmentFor(ExternalPlayerModeGlitch.mako);
+  test('MAKO environment is adaptive and targets the display refresh', () {
+    final env = ExternalMpvGlitch.environmentFor(targetFps: 60);
     expect(env['ENABLE_MAKO'], '1');
     expect(env['MAKO_ENV'], '1');
     expect(env['MAKO_FRAME_GENERATION_MODEL'], 'mako-fg');
     expect(env['MAKO_FRAME_GENERATION_ENABLED'], '1');
     expect(env['MAKO_FRAME_GENERATION_PROVISIONED'], '1');
-    expect(env['MAKO_MULTIPLIER'], '2');
+    expect(env['MAKO_ADAPTIVE'], '1');
+    expect(env['MAKO_TARGET_FPS'], '60');
+    expect(env['MAKO_ADAPTIVE_TARGET_REFRESH_RATE'], '0');
+    expect(env['MAKO_FLOW_SCALE'], '0.8');
+    expect(env['MAKO_FG_MODE'], 'balanced');
     expect(env['DISABLE_LSFGVK'], '1');
     expect(env['DISABLE_LSFG'], '1');
+    expect(env['DISABLE_MAKO_SPATIAL_SCALING'], '1');
+    // No fixed multiplier or tier: the adaptive scheduler picks it.
+    expect(env.containsKey('MAKO_MULTIPLIER'), isFalse);
+    expect(env.containsKey('MAKO_ADAPTIVE_MAX_MULTIPLIER'), isFalse);
     expect(env.containsKey('DISABLE_MAKO'), isFalse);
   });
 
-  test('lsfg environment enables lsfg-vk and disables MAKO', () {
-    final env = ExternalMpvGlitch.environmentFor(ExternalPlayerModeGlitch.lsfg);
-    expect(env['LSFGVK_ENV'], '1');
-    expect(env['LSFGVK_MULTIPLIER'], '2');
-    expect(env['LSFGVK_DLL_PATH'], endsWith('lsfg-vk.dll'));
-    expect(env['DISABLE_MAKO'], '1');
-    expect(env.containsKey('ENABLE_MAKO'), isFalse);
+  test('MAKO target fps follows the display refresh with a safe fallback', () {
+    expect(
+      ExternalMpvGlitch.environmentFor(targetFps: 144)['MAKO_TARGET_FPS'],
+      '144',
+    );
+    expect(
+      ExternalMpvGlitch.environmentFor(targetFps: 59.94)['MAKO_TARGET_FPS'],
+      '60',
+    );
+    expect(
+      ExternalMpvGlitch.environmentFor(targetFps: 0)['MAKO_TARGET_FPS'],
+      '60',
+    );
+    expect(
+      ExternalMpvGlitch.environmentFor(targetFps: 500)['MAKO_TARGET_FPS'],
+      '60',
+    );
   });
 
-  test('off has no environment overrides', () {
-    expect(ExternalMpvGlitch.environmentFor(ExternalPlayerModeGlitch.off), isEmpty);
+  test('MAKO setting reads the legacy external player file', () {
+    expect(ExternalPlayerSettingsGlitch.decodeMakoGlitch('mako'), isTrue);
+    expect(ExternalPlayerSettingsGlitch.decodeMakoGlitch('true'), isTrue);
+    expect(ExternalPlayerSettingsGlitch.decodeMakoGlitch('on'), isTrue);
+    expect(ExternalPlayerSettingsGlitch.decodeMakoGlitch('lsfg'), isFalse);
+    expect(ExternalPlayerSettingsGlitch.decodeMakoGlitch('off'), isFalse);
+    expect(ExternalPlayerSettingsGlitch.decodeMakoGlitch(''), isFalse);
   });
 
   test('arguments use Vulkan output, start time and stream headers', () {

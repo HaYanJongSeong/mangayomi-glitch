@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mangayomi/glitch/modules/anime/video_enhance_glitch.dart';
 import 'package:mangayomi/glitch/modules/browse/extension/extension_upscale_tile_glitch.dart';
+import 'package:mangayomi/glitch/services/external_mpv_glitch.dart';
 import 'package:mangayomi/glitch/utils/duo_glitch.dart';
 import 'package:mangayomi/glitch/utils/toast_glitch.dart';
 
@@ -113,17 +114,13 @@ class VideoUpscaleTilesGlitch extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final interpolation = VideoInterpolationModeGlitch.choices();
     final choices = ref.watch(videoUpscaleChoicesProviderGlitch);
     return Column(
       children: [
-        if (interpolation.length > 1)
-          VideoModeTileGlitch(
-            provider: videoInterpolationModeProviderGlitch,
-            title: (ko) => ko ? '프레임 보간' : 'Frame interpolation',
-            choices: interpolation,
-            subtitle: (mode, ko) => mode.subtitle(ko),
-          ),
+        if (frameInterpolationAdaptiveSupportedGlitch()) ...[
+          const FrameInterpolationAdaptiveTileGlitch(),
+          const MakoFrameInterpolationTileGlitch(),
+        ],
         if (sourceId case final id?)
           ExtensionUpscaleTileGlitch(
             sourceId: id,
@@ -140,6 +137,69 @@ class VideoUpscaleTilesGlitch extends ConsumerWidget {
           choices: choices,
         ),
       ],
+    );
+  }
+}
+
+/// On/off switch for the built-in adaptive frame interpolation.
+///
+/// There are no user-facing levels (Low/High are gone): the runtime targets
+/// the display refresh rate, does nothing when the source is already at or
+/// above it, and turns itself off under load.
+class FrameInterpolationAdaptiveTileGlitch extends ConsumerWidget {
+  const FrameInterpolationAdaptiveTileGlitch({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final ko = context.koGlitch;
+    final setting = ref.watch(videoInterpolationAdaptiveProviderGlitch);
+    return ShioriSwitchRow(
+      title: ko ? '프레임 보간 (적응형)' : 'Frame interpolation (adaptive)',
+      subtitle: ko
+          ? '디스플레이 주사율에 맞춰 보간 · 원본 fps가 주사율 이상이면 끔 · 부하 시 자동 해제'
+          : 'Interpolates up to the display refresh · off when the source is already there · turns off under load',
+      value: setting.asData?.value ?? false,
+      onChanged: !setting.hasValue
+          ? null
+          : (value) async {
+              try {
+                await ref
+                    .read(videoInterpolationAdaptiveProviderGlitch.notifier)
+                    .set(value);
+              } catch (_) {
+                if (context.mounted) toastSaveFailedGlitch(context);
+              }
+            },
+    );
+  }
+}
+
+/// On/off switch for adaptive MAKO frame generation through an external mpv
+/// (Vulkan output). Independent from the built-in toggle.
+class MakoFrameInterpolationTileGlitch extends StatelessWidget {
+  const MakoFrameInterpolationTileGlitch({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final ko = context.koGlitch;
+    return ValueListenableBuilder<bool>(
+      valueListenable: ExternalPlayerSettingsGlitch.mako,
+      builder: (context, value, _) => ShioriSwitchRow(
+        title: ko
+            ? 'MAKO 프레임 보간 (적응형)'
+            : 'MAKO frame interpolation (adaptive)',
+        subtitle: ko
+            ? '외부 mpv(Vulkan) + MAKO 적응형 · 목표 디스플레이 주사율 · 원본이 더 빠르면 무동작 · 부하 자동 조절'
+            : 'External mpv (Vulkan) + adaptive MAKO · target display refresh · no-op when the source is faster · adapts under load',
+        value: value,
+        onChanged: (value) async {
+          try {
+            await ExternalPlayerSettingsGlitch.set(value);
+          } catch (_) {
+            if (context.mounted) toastSaveFailedGlitch(context);
+          }
+        },
+      ),
     );
   }
 }
