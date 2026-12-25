@@ -43,10 +43,12 @@ class VideoModeTileGlitch<T extends UpscaleChoiceGlitch>
     required this.provider,
     required this.title,
     required this.choices,
+    this.subtitle,
   });
   final AsyncNotifierProvider<VideoModeSettingGlitch<T>, T> provider;
   final String Function(bool ko) title;
   final List<T> choices;
+  final String? Function(T mode, bool ko)? subtitle;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -54,8 +56,10 @@ class VideoModeTileGlitch<T extends UpscaleChoiceGlitch>
     final setting = ref.watch(provider);
     final saved = setting.asData?.value;
     final current = choices.contains(saved) ? saved! : choices.first;
+    final currentSubtitle = subtitle?.call(current, ko);
     return ShioriSettingRow(
       title: title(ko),
+      subtitle: currentSubtitle,
       trailing: Text(current.title(ko)),
       enabled: setting.hasValue,
       onTap: () async {
@@ -64,7 +68,12 @@ class VideoModeTileGlitch<T extends UpscaleChoiceGlitch>
           title: title(ko),
           selected: current,
           options: [
-            for (final mode in choices) ShioriChoice(mode, mode.title(ko)),
+            for (final mode in choices)
+              ShioriChoice(
+                mode,
+                mode.title(ko),
+                subtitle: subtitle?.call(mode, ko),
+              ),
           ],
         );
         if (picked == null || picked == current) return;
@@ -113,6 +122,7 @@ class VideoUpscaleTilesGlitch extends ConsumerWidget {
             provider: videoInterpolationModeProviderGlitch,
             title: (ko) => ko ? '프레임 보간' : 'Frame interpolation',
             choices: interpolation,
+            subtitle: (mode, ko) => mode.subtitle(ko),
           ),
         if (sourceId case final id?)
           ExtensionUpscaleTileGlitch(

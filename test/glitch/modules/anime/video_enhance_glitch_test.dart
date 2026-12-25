@@ -165,6 +165,41 @@ class _Player extends Fake implements Player {
   }
 }
 
+class _VfMpv extends _Mpv {
+  final commands = <List<String>>[];
+  final callbacks = <String, Future<void> Function(String)>{};
+
+  @override
+  Future<void> command(
+    List<String> command, {
+    bool waitForInitialization = true,
+  }) async {
+    commands.add(List.of(command));
+    if (command.length >= 3 && command[0] == 'vf') {
+      if (command[1] == 'add') values['vf'] = command[2];
+      if (command[1] == 'remove') values['vf'] = '';
+    }
+  }
+
+  @override
+  Future<void> observeProperty(
+    String property,
+    Future<void> Function(String) listener, {
+    bool waitForInitialization = true,
+  }) async {
+    callbacks[property] = listener;
+  }
+}
+
+class _VfPlayer extends Fake implements Player {
+  @override
+  final _Streams stream = _Streams();
+  @override
+  final _VfMpv platform = _VfMpv();
+  @override
+  PlayerState state = const PlayerState();
+}
+
 class _Controller extends Fake implements VideoController {
   _Controller(this.android);
   final _LiveAndroid android;
@@ -415,10 +450,38 @@ void main() {
     );
     expect(
       frameDoublerFilterGlitch(
+        VideoInterpolationModeGlitch.minterpolate,
+        23.976,
+      ),
+      '@glitchfi:minterpolate=fps=47.952',
+    );
+    expect(
+      frameDoublerFilterGlitch(
         VideoInterpolationModeGlitch.vtFrameInterpolation,
         30,
       ),
       '@glitchfi:vt_interpolate',
+    );
+  });
+
+  test('frame interpolation levels say what they cost', () {
+    expect(VideoInterpolationModeGlitch.off.title(true), '끄기');
+    expect(VideoInterpolationModeGlitch.framerate.title(true), '낮음');
+    expect(VideoInterpolationModeGlitch.minterpolate.title(true), '높음');
+    expect(VideoInterpolationModeGlitch.framerate.title(false), 'Low');
+    expect(VideoInterpolationModeGlitch.minterpolate.title(false), 'High');
+    expect(VideoInterpolationModeGlitch.off.subtitle(true), isNull);
+    expect(
+      VideoInterpolationModeGlitch.framerate.subtitle(true),
+      contains('CPU 부담 낮음'),
+    );
+    expect(
+      VideoInterpolationModeGlitch.minterpolate.subtitle(true),
+      contains('CPU 부담 높음'),
+    );
+    expect(
+      VideoInterpolationModeGlitch.minterpolate.subtitle(false),
+      contains('high CPU load'),
     );
   });
 
@@ -467,15 +530,102 @@ void main() {
     expect(VideoInterpolationModeGlitch.choices(VideoPlatformGlitch.windows), [
       VideoInterpolationModeGlitch.off,
       VideoInterpolationModeGlitch.framerate,
+      VideoInterpolationModeGlitch.minterpolate,
     ]);
     expect(VideoInterpolationModeGlitch.choices(VideoPlatformGlitch.linux), [
       VideoInterpolationModeGlitch.off,
       VideoInterpolationModeGlitch.framerate,
+      VideoInterpolationModeGlitch.minterpolate,
     ]);
     expect(VideoInterpolationModeGlitch.choices(VideoPlatformGlitch.android), [
       VideoInterpolationModeGlitch.off,
     ]);
   });
+
+  testWidgets(
+    'frame interpolation adds its mode filter on playback and swaps it live',
+    (tester) async {
+      final dir = Directory.systemTemp.createTempSync('video_interp_glitch');
+      final oldPaths = PathProviderPlatform.instance;
+      PathProviderPlatform.instance = _Paths(dir.path);
+      addTearDown(() {
+        PathProviderPlatform.instance = oldPaths;
+        dir.deleteSync(recursive: true);
+      });
+      late WidgetRef ref;
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            home: Consumer(
+              builder: (_, value, _) {
+                ref = value;
+                return const SizedBox();
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.runAsync(() async {
+        final player = _VfPlayer();
+        await ref.read(videoInterpolationModeProviderGlitch.future);
+        final runtime = VideoEnhanceRuntimeGlitch(
+          ref,
+          player,
+          hwdec: () => 'no',
+          platform: VideoPlatformGlitch.linux,
+        );
+        Future<void> until(bool Function() done) async {
+          for (var i = 0; i < 200 && !done(); i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+        }
+
+        await ref
+            .read(videoInterpolationModeProviderGlitch.notifier)
+            .set(VideoInterpolationModeGlitch.framerate);
+        await until(() => player.platform.callbacks.containsKey('container-fps'));
+        await player.platform.callbacks['container-fps']!('30.000000');
+        await until(() => player.platform.values['vf'] != null);
+        expect(
+          player.platform.values['vf'],
+          '@glitchfi:framerate=fps=60.000',
+        );
+        expect(player.platform.commands.last, [
+          'vf',
+          'add',
+          '@glitchfi:framerate=fps=60.000',
+        ]);
+
+        await ref
+            .read(videoInterpolationModeProviderGlitch.notifier)
+            .set(VideoInterpolationModeGlitch.minterpolate);
+        await until(
+          () =>
+              player.platform.values['vf'] ==
+              '@glitchfi:minterpolate=fps=60.000',
+        );
+        expect(
+          player.platform.values['vf'],
+          '@glitchfi:minterpolate=fps=60.000',
+        );
+        expect(player.platform.commands.last, [
+          'vf',
+          'add',
+          '@glitchfi:minterpolate=fps=60.000',
+        ]);
+
+        await ref
+            .read(videoInterpolationModeProviderGlitch.notifier)
+            .set(VideoInterpolationModeGlitch.off);
+        await until(() => player.platform.values['vf'] == '');
+        expect(player.platform.values['vf'], '');
+        expect(player.platform.commands.last, ['vf', 'remove', '@glitchfi']);
+        runtime.close();
+        await player.stream.close();
+      });
+      await tester.pump();
+    },
+  );
 
   test('overlay lines show source → shown values only when they differ', () {
     const stats = VideoStatsGlitch(
@@ -647,7 +797,6 @@ void main() {
         runtime.close();
         await player.stream.close();
       });
-      BotToast.cleanAll();
       await tester.pumpAndSettle();
     },
   );
