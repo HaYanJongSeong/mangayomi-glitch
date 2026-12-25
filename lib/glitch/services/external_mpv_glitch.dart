@@ -126,15 +126,22 @@ abstract final class ExternalMpvGlitch {
     Duration start = Duration.zero,
     String? title,
     String? ipcPath,
+    int? wid,
   }) {
     final hasDisplay = (Platform.environment['DISPLAY'] ?? '').isNotEmpty;
+    // mpv only supports `--wid` on X11/Windows; force the X11 Vulkan context
+    // when embedding into an X11 child window.
+    final gpuContext = wid != null
+        ? 'x11vk'
+        : (hasDisplay ? 'x11vk' : 'waylandvk');
     final args = <String>[
       '--no-config',
       '--force-window=yes',
       '--keep-open=no',
       '--vo=gpu',
       '--gpu-api=vulkan',
-      '--gpu-context=${hasDisplay ? 'x11vk' : 'waylandvk'}',
+      '--gpu-context=$gpuContext',
+      if (wid != null) '--wid=$wid',
       '--hwdec=auto-safe',
       '--osc=yes',
       '--osd-level=1',
@@ -168,7 +175,8 @@ abstract final class ExternalMpvGlitch {
   }
 
   /// Starts external mpv for [url] with adaptive MAKO targeting [targetFps].
-  /// Returns null when no mpv is installed.
+  /// When [wid] is set, mpv is embedded into that X11 child window (XWayland)
+  /// instead of opening its own window. Returns null when no mpv is installed.
   static Future<ExternalMpvSessionGlitch?> launch({
     required String url,
     Map<String, String>? headers,
@@ -176,6 +184,7 @@ abstract final class ExternalMpvGlitch {
     String? title,
     double targetFps = 60,
     void Function(Duration position)? onPosition,
+    int? wid,
   }) async {
     final mpv = findMpv();
     if (mpv == null) {
@@ -194,12 +203,21 @@ abstract final class ExternalMpvGlitch {
       start: start,
       title: title,
       ipcPath: ipcPath,
+      wid: wid,
     );
-    final process = await Process.start(
-      mpv,
-      args,
-      environment: environmentFor(targetFps: targetFps),
-    );
+    final environment = environmentFor(targetFps: targetFps);
+    // Optional log-based verification: write MAKO present diagnostics to a file.
+    final diagnostics = Platform.environment['MANGAYOMI_MAKO_DIAGNOSTICS'];
+    if (diagnostics != null && diagnostics.isNotEmpty) {
+      environment['MAKO_PRESENT_DIAGNOSTICS'] = '1';
+      environment['MAKO_PRESENT_DIAGNOSTICS_LOG'] = diagnostics;
+    }
+    if (wid != null) {
+      AppLogger.log(
+        'External mpv: embedded in X11 child window 0x${wid.toRadixString(16)}',
+      );
+    }
+    final process = await Process.start(mpv, args, environment: environment);
     // Drain the pipes so a chatty mpv can never block on a full buffer.
     unawaited(process.stdout.drain<void>().catchError((_) {}));
     unawaited(process.stderr.drain<void>().catchError((_) {}));

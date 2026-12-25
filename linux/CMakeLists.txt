@@ -55,6 +55,8 @@ add_subdirectory(${FLUTTER_MANAGED_DIR})
 # System-level dependencies.
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GTK REQUIRED IMPORTED_TARGET gtk+-3.0)
+# GLITCH: X11 child-window embed (XWayland) calls XQueryTree/XConfigureWindow.
+pkg_check_modules(X11 IMPORTED_TARGET x11)
 
 # Optional image decoding libraries for the native Linux image decoder.
 # Install with: sudo apt install libjpeg-dev libpng-dev libavif-dev libwebp-dev (Debian/Ubuntu)
@@ -84,6 +86,9 @@ apply_standard_settings(${BINARY_NAME})
 target_link_options(${BINARY_NAME} PRIVATE "LINKER:--push-state,--no-as-needed,-lgcc_s,--pop-state") # GLITCH
 target_link_libraries(${BINARY_NAME} PRIVATE flutter)
 target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::GTK)
+if(X11_FOUND)
+  target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::X11)
+endif()
 target_link_libraries(${BINARY_NAME} PRIVATE ${MIMALLOC_LIB})
 
 # Run the Flutter tool portions of the build. This must not be removed.
