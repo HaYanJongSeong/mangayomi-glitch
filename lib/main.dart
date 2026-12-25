@@ -19,6 +19,7 @@ import 'package:mangayomi/glitch/services/http/sni_fragment_glitch.dart'; // GLI
 import 'package:mangayomi/glitch/modules/widgets/image_cache_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/modules/widgets/back_key_up_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/modules/widgets/gamepad_back_glitch.dart'; // GLITCH
+import 'package:mangayomi/glitch/services/gamepad_keyboard_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/modules/widgets/text_field_focus_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/modules/widgets/system_bars_glitch.dart'; // GLITCH
 import 'dart:async';
@@ -610,8 +611,15 @@ class _MyAppState extends ConsumerState<MyApp>
 
   @override
   Future<void> onWindowClose() async {
-    // Awaited: on Linux the exit below would otherwise come first.
-    await WindowGeometryStore.save();
+    // Stop the gamepad reader isolates first; one blocked in read(2) would
+    // otherwise keep the Dart VM's shutdown waiting forever.
+    GamepadGlitch.instance?.dispose(); // GLITCH
+    // Awaited: on Linux the exit below would otherwise come first. Bounded:
+    // once the window is gone the window_manager calls may never answer.
+    await Future.any([
+      WindowGeometryStore.save(),
+      Future<void>.delayed(const Duration(milliseconds: 300)),
+    ]);
     // Workaround for libepoxy error when closing app; caused by media-kit
     if (Platform.isLinux) exit(0);
   }

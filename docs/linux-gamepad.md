@@ -57,6 +57,11 @@ the gamepad to other applications. Like keyboard input, gamepad keys only act
 while the app window is focused (`window_manager` focus events); losing focus
 releases anything held, so a background Mangayomi never navigates by itself.
 
+The reader waits with `poll(2)` (250 ms timeout) instead of a blocking
+`read(2)`, so the isolate reaches a VM safepoint regularly and stays
+interruptible: `Isolate.kill` stops a reader promptly, and closing the window
+never hangs Dart's shutdown while a gamepad is attached.
+
 ## Permissions and opt-out
 
 Gamepad event nodes get a systemd-logind `uaccess` ACL for the user on the

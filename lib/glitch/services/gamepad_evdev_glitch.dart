@@ -367,6 +367,15 @@ class GamepadEvdevReaderArgsGlitch {
 
 const int _oCloexec = 0x80000;
 const int _inputAbsInfoSize = 24; // 6 * s32
+const int _pollIn = 0x001;
+const int _pollErr = 0x008;
+const int _pollHup = 0x010;
+const int _pollNval = 0x020;
+const int _eintr = 4;
+
+/// How long the reader isolate waits for input before giving the VM a chance
+/// to interrupt it (isolate kill / app shutdown).
+const int _pollTimeoutMs = 250;
 
 int _eviocgabs(int axis) =>
     (2 << 30) | (_inputAbsInfoSize << 16) | (0x45 << 8) | (0x40 + axis);
@@ -414,6 +423,18 @@ class _LibcGlitch {
         'close',
       );
 
+  late final int Function(ffi.Pointer<ffi.Uint8>, int, int) _poll = _lib
+      .lookupFunction<
+        ffi.Int32 Function(ffi.Pointer<ffi.Uint8>, ffi.UintPtr, ffi.Int32),
+        int Function(ffi.Pointer<ffi.Uint8>, int, int)
+      >('poll');
+
+  late final ffi.Pointer<ffi.Int32> Function() _errnoLocation = _lib
+      .lookupFunction<
+        ffi.Pointer<ffi.Int32> Function(),
+        ffi.Pointer<ffi.Int32> Function()
+      >('__errno_location');
+
   int open(String path) {
     final native = path.toNativeUtf8();
     try {
@@ -429,6 +450,11 @@ class _LibcGlitch {
   int ioctl(int fd, int request, ffi.Pointer<ffi.Uint8> arg) =>
       _ioctl(fd, request, arg);
 
+  int poll(ffi.Pointer<ffi.Uint8> fds, int nfds, int timeoutMs) =>
+      _poll(fds, nfds, timeoutMs);
+
+  int get errno => _errnoLocation().value;
+
   void close(int fd) => _close(fd);
 }
 
@@ -443,6 +469,7 @@ void gamepadEvdevReaderMainGlitch(GamepadEvdevReaderArgsGlitch args) {
   final timevalSize = ffi.sizeOf<ffi.IntPtr>() == 8 ? 16 : 8;
   final eventSize = timevalSize + 8;
   final eventBuf = pffi.calloc<ffi.Uint8>(eventSize);
+  final pollBuf = pffi.calloc<ffi.Uint8>(8);
   GamepadEvdevDecoderGlitch? decoder;
   try {
     final absInfo = <int, GamepadAbsInfoGlitch>{};
@@ -465,7 +492,26 @@ void gamepadEvdevReaderMainGlitch(GamepadEvdevReaderArgsGlitch args) {
     }
     decoder = GamepadEvdevDecoderGlitch(absInfo: absInfo);
     final bytes = eventBuf.asTypedList(eventSize);
+    // struct pollfd { int fd; short events; short revents; } — 8 bytes.
+    final pollView = ByteData.sublistView(pollBuf.asTypedList(8));
+    pollView.setInt32(0, fd, Endian.host);
+    pollView.setInt16(4, _pollIn, Endian.host);
     while (true) {
+      // Wait with a timeout instead of a blocking read(2): the isolate then
+      // reaches a VM safepoint regularly, so Isolate.kill and app shutdown
+      // (closing the window) don't hang waiting for a stuck native call.
+      pollView.setInt16(6, 0, Endian.host);
+      final ready = libc.poll(pollBuf, 1, _pollTimeoutMs);
+      if (ready < 0) {
+        if (libc.errno == _eintr) continue;
+        return;
+      }
+      if (ready == 0) continue;
+      final revents = pollView.getInt16(6, Endian.host);
+      if ((revents & _pollIn) == 0) {
+        if ((revents & (_pollErr | _pollHup | _pollNval)) != 0) return;
+        continue;
+      }
       var got = 0;
       while (got < eventSize) {
         final n = libc.read(fd, eventBuf + got, eventSize - got);
@@ -490,6 +536,7 @@ void gamepadEvdevReaderMainGlitch(GamepadEvdevReaderArgsGlitch args) {
       }
     }
     pffi.calloc.free(eventBuf);
+    pffi.calloc.free(pollBuf);
     pffi.calloc.free(infoBuf);
     libc.close(fd);
   }

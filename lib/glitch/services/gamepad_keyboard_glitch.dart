@@ -358,8 +358,7 @@ class GamepadGlitch with WindowListener {
     injector.releaseAll();
   }
 
-  /// Stops reading and releases any held keys. Tests / app teardown only.
-  @visibleForTesting
+  /// Stops reading and releases any held keys (app teardown / tests).
   void dispose() {
     if (_disposed) return;
     _disposed = true;
