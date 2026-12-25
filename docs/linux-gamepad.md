@@ -50,7 +50,7 @@ Two independent gates dropped input even though the reader opened the device:
 2. **No focused widget on fresh screens.** Desktop screens often open with
    only a focus scope focused. An arrow key then has nothing to traverse from
    and is dropped (`handled=false focus=Root Focus Scope`). The first
-   D-pad/stick-direction press now focuses the first focusable widget in the
+   D-pad direction press now focuses the first focusable widget in the
    current scope (falling back to the root scope) and is consumed; later
    presses traverse and Enter activates normally.
 
