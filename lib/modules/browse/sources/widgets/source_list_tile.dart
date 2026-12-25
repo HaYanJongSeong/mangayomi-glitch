@@ -282,9 +282,13 @@ class SourceMeta extends StatelessWidget {
     return Row(
       spacing: ShioriSpace.s4,
       children: [
-        Text(
-          languageName(context, source.lang!.toLowerCase()),
-          style: tokens.caption,
+        Flexible(
+          child: Text(
+            languageName(context, source.lang!.toLowerCase()),
+            style: tokens.caption,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
         ),
         if (source.isNsfw ?? false)
           EntryBadgeChip(label: 'NSFW', tone: tokens.color.error),

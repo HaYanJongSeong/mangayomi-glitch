@@ -35,6 +35,7 @@ const _valuesAndStates = <String>{
   '준비됨',
   '실패',
   r'$unit 실행 중 앱이 종료됨 (${NeuralEngineGlitch.npuStopped})',
+  r'$active/$total 켜짐',
 };
 
 void main() {
