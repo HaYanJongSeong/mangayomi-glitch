@@ -789,7 +789,14 @@ class VideoEnhanceRuntimeGlitch {
         (_) => _watchDoubler(),
       );
     } catch (_) {
-      if (_doublerRefused != mode) _unavailable(mode.title(_ko));
+      if (_doublerRefused != mode) {
+        botToast(
+          _ko
+              ? '이 영상에서는 프레임 보간(${mode.title(true)})을 적용하지 못했습니다.'
+              : 'Frame interpolation (${mode.title(false)}) could not be applied to this video.',
+          second: 5,
+        );
+      }
       _doublerRefused = mode;
     }
   }
@@ -807,8 +814,16 @@ class VideoEnhanceRuntimeGlitch {
       final dropped = drops - _doublerDrops;
       _doublerDrops = drops;
       if (!frameDoublerOverloadedGlitch(dropped, _fps)) return;
+      final mode = _interpolation;
       _mpvInterpolation = false;
       await _syncDoubler();
+      if (_closed || mode.filter == null) return;
+      botToast(
+        _ko
+            ? '프레임 보간(${mode.title(true)})을 껐습니다. 프레임 손실이 많습니다.'
+            : 'Frame interpolation (${mode.title(false)}) was turned off: too many frames are dropping.',
+        second: 5,
+      );
     } catch (_) {}
   }
 

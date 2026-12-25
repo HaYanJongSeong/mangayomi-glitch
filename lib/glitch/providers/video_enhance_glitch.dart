@@ -39,6 +39,8 @@ enum VideoPlatformGlitch {
 String _vtInterpolateFilterGlitch(double sourceFps) => 'vt_interpolate';
 String _framerateFilterGlitch(double sourceFps) =>
     'framerate=fps=${(sourceFps * 2).toStringAsFixed(3)}';
+String _minterpolateFilterGlitch(double sourceFps) =>
+    'minterpolate=fps=${(sourceFps * 2).toStringAsFixed(3)}';
 
 enum VideoInterpolationModeGlitch implements UpscaleChoiceGlitch {
   off(''),
@@ -50,6 +52,11 @@ enum VideoInterpolationModeGlitch implements UpscaleChoiceGlitch {
   framerate(
     'FFmpeg framerate',
     filter: _framerateFilterGlitch,
+    platforms: [VideoPlatformGlitch.windows, VideoPlatformGlitch.linux],
+  ),
+  minterpolate(
+    'FFmpeg minterpolate',
+    filter: _minterpolateFilterGlitch,
     platforms: [VideoPlatformGlitch.windows, VideoPlatformGlitch.linux],
   );
 
@@ -65,7 +72,25 @@ enum VideoInterpolationModeGlitch implements UpscaleChoiceGlitch {
   static const file = 'glitch_frame_interpolation_mode';
 
   @override
-  String title(bool ko) => this == off ? upscaleOffTitleGlitch(ko) : _title;
+  String title(bool ko) => switch (this) {
+    off => upscaleOffTitleGlitch(ko),
+    framerate => ko ? '낮음' : 'Low',
+    minterpolate => ko ? '높음' : 'High',
+    vtFrameInterpolation => _title,
+  };
+
+  /// What the mode does and what it costs, shown under the setting and in the
+  /// picker.
+  String? subtitle(bool ko) => switch (this) {
+    off => null,
+    vtFrameInterpolation => null,
+    framerate => ko
+        ? '프레임 블렌딩으로 2배 · CPU 부담 낮음'
+        : 'Frame blending to 2× · low CPU load',
+    minterpolate => ko
+        ? '모션 보간으로 2배 · CPU 부담 높음 · 끊기면 자동 해제'
+        : 'Motion interpolation to 2× · high CPU load, auto-off if frames drop',
+  };
 
   static List<VideoInterpolationModeGlitch> choices([
     VideoPlatformGlitch? platform,

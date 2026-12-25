@@ -1,8 +1,20 @@
+import 'dart:io';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mangayomi/glitch/modules/anime/video_enhance_glitch.dart';
 import 'package:mangayomi/glitch/modules/anime/video_enhance_tiles_glitch.dart';
 import 'package:mangayomi/glitch/utils/duo_glitch.dart';
 import 'package:material_ui/material_ui.dart';
+// ignore: depend_on_referenced_packages
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+
+class _Paths extends PathProviderPlatform {
+  _Paths(this.path);
+  final String path;
+  @override
+  Future<String?> getApplicationSupportPath() async => path;
+}
 
 void main() {
   test('the picture rectangle follows the fit inside the player box', () {
@@ -98,5 +110,60 @@ void main() {
       ),
     );
     expect(tester.getRect(find.byType(DecoratedBox).last).right, 400 - 8);
+  });
+
+  testWidgets('frame interpolation lists its levels and their CPU cost', (
+    tester,
+  ) async {
+    final dir = Directory.systemTemp.createTempSync('video_interp_tile');
+    File('${dir.path}/glitch_frame_interpolation_mode')
+        .writeAsStringSync('minterpolate');
+    final oldPaths = PathProviderPlatform.instance;
+    PathProviderPlatform.instance = _Paths(dir.path);
+    addTearDown(() {
+      PathProviderPlatform.instance = oldPaths;
+      dir.deleteSync(recursive: true);
+    });
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    await tester.runAsync(() async {
+      await container.read(videoInterpolationModeProviderGlitch.future);
+      await container.read(videoUpscaleModeProviderGlitch.future);
+    });
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(
+          home: Scaffold(body: VideoUpscaleTilesGlitch()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Frame interpolation'), findsOneWidget);
+    expect(find.text('High'), findsOneWidget);
+    expect(
+      find.text('Motion interpolation to 2× · high CPU load, auto-off if frames drop'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Frame interpolation'));
+    await tester.pumpAndSettle();
+    expect(find.text('Off'), findsWidgets);
+    expect(find.text('Low'), findsOneWidget);
+    expect(find.text('High'), findsWidgets);
+    expect(find.text('Frame blending to 2× · low CPU load'), findsOneWidget);
+    expect(
+      find.text('Motion interpolation to 2× · high CPU load, auto-off if frames drop'),
+      findsWidgets,
+    );
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      await container
+          .read(videoInterpolationModeProviderGlitch.notifier)
+          .set(VideoInterpolationModeGlitch.framerate);
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('Low'), findsOneWidget);
+    expect(find.text('Frame blending to 2× · low CPU load'), findsOneWidget);
   });
 }
