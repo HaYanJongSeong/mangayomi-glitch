@@ -128,6 +128,7 @@ class LibraryBody extends ConsumerWidget {
           final narrowed = searchQuery.isNotEmpty || data.isNotEmpty;
           if (libraryEmptyPendingGlitch(ref) case final pending?) return pending; // GLITCH
           return ShioriEmptyState(
+              key: const ValueKey('library-empty-browse'),
             icon: narrowed
                 ? Symbols.search_off_rounded
                 : Symbols.collections_bookmark_rounded,

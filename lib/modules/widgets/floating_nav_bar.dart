@@ -1,3 +1,5 @@
+import 'package:flutter/services.dart';
+
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -181,7 +183,182 @@ class FloatingNavBar extends StatefulWidget {
   State<FloatingNavBar> createState() => _FloatingNavBarState();
 }
 
+final _liveBars = <_FloatingNavBarState>{};
+
+bool dispatchBottomPad(KeyEvent event) => _liveBars.toList().reversed.any(
+  (bar) => bar._navigate(event) == KeyEventResult.handled,
+);
+
 class _FloatingNavBarState extends State<FloatingNavBar> {
+  final _buttons = <int, FocusNode>{};
+  WeakReference<FocusNode>? _returnTo;
+  FocusNode _button(int i) =>
+      _buttons.putIfAbsent(i, () => FocusNode(debugLabel: 'bottom-nav-$i'));
+
+  @override
+  void initState() {
+    super.initState();
+    _liveBars.add(this);
+    FocusManager.instance.addEarlyKeyEventHandler(_navigate);
+  }
+
+  KeyEventResult _navigate(KeyEvent event) {
+    const ignored = KeyEventResult.ignored;
+    const handled = KeyEventResult.handled;
+    if (!mounted || event is KeyUpEvent || widget.destinations.isEmpty) {
+      return ignored;
+    }
+    final focus = FocusManager.instance.primaryFocus;
+    final ctx = focus?.context;
+    final barRoute = ModalRoute.of(context);
+    if (ctx == null ||
+        !ctx.mounted ||
+        barRoute?.isCurrent != true) {
+      return ignored;
+    }
+    // A popup/dialog/menu pushed above the page owns the pad keys. The bar can
+    // still see its own route as current when the popup lives in a nested
+    // navigator, so checking only the bar's route let Menu/Start/Up steal
+    // focus out of the popup and back onto the hidden bar.
+    final focusRoute = ModalRoute.of(ctx);
+    if (focusRoute is PopupRoute && focusRoute != barRoute) {
+      return ignored;
+    }
+    final key = event.logicalKey;
+    final count = widget.destinations.length;
+    final index = _buttons.entries
+        .where((e) => e.value == focus && e.key < count)
+        .firstOrNull
+        ?.key;
+    final select = key == LogicalKeyboardKey.gameButtonSelect;
+    final shoulder =
+        key == LogicalKeyboardKey.gameButtonLeft1 ||
+        key == LogicalKeyboardKey.gameButtonRight1;
+    if (index == null) {
+      if (ctx.findAncestorWidgetOfExactType<EditableText>() != null ||
+          ModalRoute.of(ctx)?.isCurrent != true)
+        return ignored;
+      final down =
+          key == LogicalKeyboardKey.arrowDown &&
+          (ctx.findAncestorWidgetOfExactType<ShioriEmptyState>() != null ||
+              (event is KeyRepeatEvent && ModalRoute.of(ctx)?.isFirst == true));
+      if (!select && !shoulder && !down) return ignored;
+      final step = !shoulder
+          ? 0
+          : key == LogicalKeyboardKey.gameButtonRight1
+          ? 1
+          : -1;
+      final target = _button(
+        (widget.currentIndex.clamp(0, count - 1) + step) % count,
+      );
+      if (!target.canRequestFocus || target.context == null) return ignored;
+      _returnTo = WeakReference(focus!);
+      widget.onWake?.call();
+      target.requestFocus();
+      return handled;
+    }
+    if (shoulder) {
+      final step = key == LogicalKeyboardKey.gameButtonRight1 ? 1 : -1;
+      widget.onWake?.call();
+      _button((index + step) % count).requestFocus();
+      return handled;
+    }
+    if (key == LogicalKeyboardKey.arrowDown) return handled;
+    if (key == LogicalKeyboardKey.arrowLeft ||
+        key == LogicalKeyboardKey.arrowRight) {
+      final step =
+          (key == LogicalKeyboardKey.arrowRight) ==
+              (Directionality.of(context) == TextDirection.ltr)
+          ? 1
+          : -1;
+      _button((index + step).clamp(0, count - 1)).requestFocus();
+      return handled;
+    }
+    if (key == LogicalKeyboardKey.arrowUp ||
+        select ||
+        key == LogicalKeyboardKey.gameButtonB) {
+      final origin = _returnTo?.target;
+      final from = origin?.context;
+      if (origin != null &&
+          from != null &&
+          from.mounted &&
+          _isNodeOnStage(origin) &&
+          ModalRoute.of(from)?.isCurrent == true) {
+        origin.requestFocus();
+        return handled;
+      }
+      // The widget the pad came from belongs to another tab/page branch (it
+      // stays mounted but offstage in the indexed shell). Drop that stale
+      // target and return focus into the visible page instead of jumping to a
+      // hidden screen. B still falls through to the global back handler.
+      _returnTo = null;
+      if (key == LogicalKeyboardKey.gameButtonB) return ignored;
+      if (_focusVisibleContent()) return handled;
+      return ignored;
+    }
+    if (key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.select ||
+        key == LogicalKeyboardKey.gameButtonA ||
+        key == LogicalKeyboardKey.space) {
+      if (event is KeyDownEvent) {
+        _flashTap();
+        widget.onSelected(index);
+      }
+      return handled;
+    }
+    return ignored;
+  }
+
+  /// Whether [node] is attached to an on-stage widget: offstage IndexedStack
+  /// branches keep their focus nodes mounted with valid routes, so focus
+  /// must also respect an [Offstage] ancestor.
+  bool _isNodeOnStage(FocusNode node) {
+    final ctx = node.context;
+    if (ctx == null ||
+        !ctx.mounted ||
+        !node.canRequestFocus ||
+        node.skipTraversal) {
+      return false;
+    }
+    final renderObject = ctx.findRenderObject();
+    if (renderObject == null ||
+        !renderObject.attached ||
+        node.rect.isEmpty) {
+      return false;
+    }
+    var hidden = false;
+    ctx.visitAncestorElements((element) {
+      final widget = element.widget;
+      if (widget is Offstage && widget.offstage) {
+        hidden = true;
+        return false;
+      }
+      return true;
+    });
+    return !hidden;
+  }
+
+  /// Focuses the first visible focusable widget on the current page, skipping
+  /// the bar itself and text fields.
+  bool _focusVisibleContent() {
+    for (final node in FocusManager.instance.rootScope.descendants) {
+      final ctx = node.context;
+      if (ctx == null ||
+          !ctx.mounted ||
+          !node.canRequestFocus ||
+          node.skipTraversal ||
+          ctx.findAncestorWidgetOfExactType<FloatingNavBar>() != null ||
+          ctx.findAncestorWidgetOfExactType<EditableText>() != null ||
+          ModalRoute.of(ctx)?.isCurrent != true ||
+          !_isNodeOnStage(node)) {
+        continue;
+      }
+      node.requestFocus();
+      return true;
+    }
+    return false;
+  }
+
   /// Pointer position in bar-local coordinates, or null when nothing is being
   /// dragged.
   double? _dragX;
@@ -296,6 +473,11 @@ class _FloatingNavBarState extends State<FloatingNavBar> {
   @override
   void didUpdateWidget(FloatingNavBar oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.currentIndex != oldWidget.currentIndex) {
+      // The widget that opened the bar belongs to the tab we just left; it is
+      // still mounted offstage, so never restore focus back to it.
+      _returnTo = null;
+    }
     if (_droppedIndex != null && widget.currentIndex == _droppedIndex) {
       _droppedIndex = null;
     }
@@ -360,6 +542,11 @@ class _FloatingNavBarState extends State<FloatingNavBar> {
 
   @override
   void dispose() {
+    _liveBars.remove(this);
+    FocusManager.instance.removeEarlyKeyEventHandler(_navigate);
+    for (final node in _buttons.values) {
+      node.dispose();
+    }
     _catchUpTimer?.cancel();
     _tapTimer?.cancel();
     super.dispose();
@@ -618,187 +805,188 @@ class _FloatingNavBarState extends State<FloatingNavBar> {
           ),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(height / 2),
-            child: Container( // GLITCH
-                decoration: BoxDecoration(
-                  // A medium container tone separates the light capsule from
-                  // the page without turning it into the heavy grey dock made
-                  // by the highest container tone. It stays nearly opaque so
-                  // icons remain stable over cover art. Dark mode keeps the
-                  // more translucent glass treatment.
-                  color: barColor,
-                  borderRadius: BorderRadius.circular(height / 2),
-                ),
+            child: Container(
+              // GLITCH
+              decoration: BoxDecoration(
+                // A medium container tone separates the light capsule from
+                // the page without turning it into the heavy grey dock made
+                // by the highest container tone. It stays nearly opaque so
+                // icons remain stable over cover art. Dark mode keeps the
+                // more translucent glass treatment.
+                color: barColor,
+                borderRadius: BorderRadius.circular(height / 2),
+              ),
 
-                child: Builder(
-                  builder: (context) {
-                    final count = widget.destinations.length;
-                    final resting = _droppedIndex ?? widget.currentIndex;
-                    _syncKeys(count);
+              child: Builder(
+                builder: (context) {
+                  final count = widget.destinations.length;
+                  final resting = _droppedIndex ?? widget.currentIndex;
+                  _syncKeys(count);
 
-                    // Icon-only items share the bar evenly, so their slots are
-                    // exact without measuring. Labelled ones are each as wide
-                    // as their own content, which only the layout knows.
-                    final width = fixedWidth ?? _barWidth;
-                    if (!widget.showLabels) {
-                      const gap = FloatingNavBar._pillSlotInset;
-                      _slotL = [
-                        for (var i = 0; i < count; i++) width / count * i + gap,
-                      ];
-                      _slotR = [
-                        for (var i = 1; i <= count; i++)
-                          width / count * i - gap,
-                      ];
-                      _barWidth = width;
-                      _slot = width / count;
-                    } else {
-                      _remeasure();
-                    }
-                    final slot = _slot;
+                  // Icon-only items share the bar evenly, so their slots are
+                  // exact without measuring. Labelled ones are each as wide
+                  // as their own content, which only the layout knows.
+                  final width = fixedWidth ?? _barWidth;
+                  if (!widget.showLabels) {
+                    const gap = FloatingNavBar._pillSlotInset;
+                    _slotL = [
+                      for (var i = 0; i < count; i++) width / count * i + gap,
+                    ];
+                    _slotR = [
+                      for (var i = 1; i <= count; i++) width / count * i - gap,
+                    ];
+                    _barWidth = width;
+                    _slot = width / count;
+                  } else {
+                    _remeasure();
+                  }
+                  final slot = _slot;
 
-                    // Fill and weight belong to the selected tab, never to
-                    // whichever slot the pill happens to be over. The pill
-                    // alone shows where a drag currently is.
-                    final (left, right) = _pillEdges(slot, width, resting);
+                  // Fill and weight belong to the selected tab, never to
+                  // whichever slot the pill happens to be over. The pill
+                  // alone shows where a drag currently is.
+                  final (left, right) = _pillEdges(slot, width, resting);
 
-                    // Thinner the harder it is straining, so the stretch reads
-                    // as a stretch rather than as the pill simply growing.
-                    final squash =
-                        _reachAmount(resting) * FloatingNavBar._reachSquash;
+                  // Thinner the harder it is straining, so the stretch reads
+                  // as a stretch rather than as the pill simply growing.
+                  final squash =
+                      _reachAmount(resting) * FloatingNavBar._reachSquash;
 
-                    return Listener(
-                      // Any contact with the bar brings it back to full size,
-                      // whether or not it becomes a tap or a drag. A raw
-                      // Listener never joins the gesture arena, so this cannot
-                      // take the drag below away from its recognizer.
-                      onPointerDown: (_) => widget.onWake?.call(),
-                      behavior: HitTestBehavior.translucent,
-                      child: GestureDetector(
-                        // Picking the pill up anywhere along the bar is more
-                        // forgiving than having to grab it exactly.
-                        onHorizontalDragStart: (d) =>
-                            _startDrag(d.localPosition.dx),
-                        onHorizontalDragUpdate: (d) =>
-                            _updateDrag(d.localPosition.dx),
-                        onHorizontalDragEnd: (_) => _endDrag(slot),
-                        onHorizontalDragCancel: _cancelDrag,
-                        child: Stack(
-                          key: _interiorKey,
-                          alignment: Alignment.centerLeft,
-                          children: [
-                            // One pill that travels, rather than a highlight
-                            // fading in and out under each icon in turn.
-                            AnimatedPositioned(
-                              // A dragged pill has to track the finger exactly;
-                              // easing here would make it lag behind.
-                              // Eases while it travels to the finger, then
-                              // tracks it exactly. Easing throughout would
-                              // make it lag behind; never easing would make
-                              // it teleport to whichever tab was grabbed.
-                              duration: dragging && !_catchingUp
-                                  ? Duration.zero
-                                  : FloatingNavBar._duration,
+                  return Listener(
+                    // Any contact with the bar brings it back to full size,
+                    // whether or not it becomes a tap or a drag. A raw
+                    // Listener never joins the gesture arena, so this cannot
+                    // take the drag below away from its recognizer.
+                    onPointerDown: (_) => widget.onWake?.call(),
+                    behavior: HitTestBehavior.translucent,
+                    child: GestureDetector(
+                      // Picking the pill up anywhere along the bar is more
+                      // forgiving than having to grab it exactly.
+                      onHorizontalDragStart: (d) =>
+                          _startDrag(d.localPosition.dx),
+                      onHorizontalDragUpdate: (d) =>
+                          _updateDrag(d.localPosition.dx),
+                      onHorizontalDragEnd: (_) => _endDrag(slot),
+                      onHorizontalDragCancel: _cancelDrag,
+                      child: Stack(
+                        key: _interiorKey,
+                        alignment: Alignment.centerLeft,
+                        children: [
+                          // One pill that travels, rather than a highlight
+                          // fading in and out under each icon in turn.
+                          AnimatedPositioned(
+                            // A dragged pill has to track the finger exactly;
+                            // easing here would make it lag behind.
+                            // Eases while it travels to the finger, then
+                            // tracks it exactly. Easing throughout would
+                            // make it lag behind; never easing would make
+                            // it teleport to whichever tab was grabbed.
+                            duration: dragging && !_catchingUp
+                                ? Duration.zero
+                                : FloatingNavBar._duration,
+                            curve: FloatingNavBar._curve,
+                            left: left,
+                            width: right - left,
+                            top: FloatingNavBar._pillInset + squash,
+                            bottom: FloatingNavBar._pillInset + squash,
+                            // Grows from the middle on every side, so it
+                            // keeps its shape. Scaling only the height
+                            // would just make it rounder.
+                            child: AnimatedScale(
+                              duration: FloatingNavBar._duration,
                               curve: FloatingNavBar._curve,
-                              left: left,
-                              width: right - left,
-                              top: FloatingNavBar._pillInset + squash,
-                              bottom: FloatingNavBar._pillInset + squash,
-                              // Grows from the middle on every side, so it
-                              // keeps its shape. Scaling only the height
-                              // would just make it rounder.
-                              child: AnimatedScale(
+                              scale: lifted ? FloatingNavBar._pillZoom : 1.0,
+                              child: AnimatedContainer(
                                 duration: FloatingNavBar._duration,
                                 curve: FloatingNavBar._curve,
-                                scale: lifted ? FloatingNavBar._pillZoom : 1.0,
-                                child: AnimatedContainer(
-                                  duration: FloatingNavBar._duration,
-                                  curve: FloatingNavBar._curve,
-                                  decoration: ShapeDecoration(
-                                    // Light mode uses Material's paired tonal
-                                    // container so the selected icon has a
-                                    // guaranteed foreground. Dark mode keeps
-                                    // its existing secondary pairing.
-                                    color: pillColor,
-                                    // A stadium is a full capsule at any
-                                    // size, so the pill stays as round as the
-                                    // bar's own caps however it scales.
-                                    shape: const StadiumBorder(),
-                                  ),
+                                decoration: ShapeDecoration(
+                                  // Light mode uses Material's paired tonal
+                                  // container so the selected icon has a
+                                  // guaranteed foreground. Dark mode keeps
+                                  // its existing secondary pairing.
+                                  color: pillColor,
+                                  // A stadium is a full capsule at any
+                                  // size, so the pill stays as round as the
+                                  // bar's own caps however it scales.
+                                  shape: const StadiumBorder(),
                                 ),
                               ),
                             ),
-                            // A lit top and bottom edge instead of an
-                            // outline. Drawn over everything, since it is the
-                            // surface catching light, not a frame behind it.
-                            Positioned.fill(
-                              child: IgnorePointer(
-                                child: FloatingNavGlassEdge(
-                                  color: light
-                                      ? scheme.outline
-                                      : scheme.onSurface,
-                                  light: light,
-                                  radius: height / 2,
-                                ),
+                          ),
+                          // A lit top and bottom edge instead of an
+                          // outline. Drawn over everything, since it is the
+                          // surface catching light, not a frame behind it.
+                          Positioned.fill(
+                            child: IgnorePointer(
+                              child: FloatingNavGlassEdge(
+                                color: light
+                                    ? scheme.outline
+                                    : scheme.onSurface,
+                                light: light,
+                                radius: height / 2,
                               ),
                             ),
-                            Padding(
-                              // The same spacing at each end as between the
-                              // items, whatever width they happen to be.
-                              padding: EdgeInsets.symmetric(
-                                horizontal: widget.showLabels
-                                    ? FloatingNavBar._itemSpacing
-                                    : 0,
-                              ),
-                              child: Row(
-                                // Labelled items take their own width, evenly
-                                // spaced and centred; icon-only ones share the
-                                // bar equally.
-                                mainAxisSize: widget.showLabels
-                                    ? MainAxisSize.min
-                                    : MainAxisSize.max,
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                spacing: widget.showLabels
-                                    ? FloatingNavBar._itemSpacing
-                                    : 0,
-                                children: [
-                                  for (var i = 0; i < count; i++)
-                                    FloatingNavSized(
-                                      key: _itemKeys[i],
-                                      expand: !widget.showLabels,
-                                      child: FloatingNavItem(
-                                        destination: widget.destinations[i],
-                                        selected: i == resting,
-                                        iconSize:
-                                            height * FloatingNavBar._iconRatio,
-                                        label: widget.showLabels
-                                            ? widget.destinations[i].label
-                                            : null,
-                                        labelStyle: labelStyle,
-                                        light: light,
-                                        // Only the icon-only layout nudges: there
-                                        // the pill is clamped inwards at the ends
-                                        // and the icon follows it. Labelled slots
-                                        // are measured from the items themselves,
-                                        // so they already agree.
-                                        nudge: widget.showLabels
-                                            ? 0
-                                            : _restingCentre(slot, width, i) -
-                                                  slot * (i + 0.5),
-                                        onTap: () {
-                                          _flashTap();
-                                          widget.onSelected(i);
-                                        },
-                                      ),
+                          ),
+                          Padding(
+                            // The same spacing at each end as between the
+                            // items, whatever width they happen to be.
+                            padding: EdgeInsets.symmetric(
+                              horizontal: widget.showLabels
+                                  ? FloatingNavBar._itemSpacing
+                                  : 0,
+                            ),
+                            child: Row(
+                              // Labelled items take their own width, evenly
+                              // spaced and centred; icon-only ones share the
+                              // bar equally.
+                              mainAxisSize: widget.showLabels
+                                  ? MainAxisSize.min
+                                  : MainAxisSize.max,
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              spacing: widget.showLabels
+                                  ? FloatingNavBar._itemSpacing
+                                  : 0,
+                              children: [
+                                for (var i = 0; i < count; i++)
+                                  FloatingNavSized(
+                                    key: _itemKeys[i],
+                                    expand: !widget.showLabels,
+                                    child: FloatingNavItem(
+                                      navFocus: _button(i),
+                                      destination: widget.destinations[i],
+                                      selected: i == resting,
+                                      iconSize:
+                                          height * FloatingNavBar._iconRatio,
+                                      label: widget.showLabels
+                                          ? widget.destinations[i].label
+                                          : null,
+                                      labelStyle: labelStyle,
+                                      light: light,
+                                      // Only the icon-only layout nudges: there
+                                      // the pill is clamped inwards at the ends
+                                      // and the icon follows it. Labelled slots
+                                      // are measured from the items themselves,
+                                      // so they already agree.
+                                      nudge: widget.showLabels
+                                          ? 0
+                                          : _restingCentre(slot, width, i) -
+                                                slot * (i + 0.5),
+                                      onTap: () {
+                                        _flashTap();
+                                        widget.onSelected(i);
+                                      },
                                     ),
-                                ],
-                              ),
+                                  ),
+                              ],
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
-                    );
-                  },
-                ),
-              ), // GLITCH
+                    ),
+                  );
+                },
+              ),
+            ), // GLITCH
           ),
         ),
       ),

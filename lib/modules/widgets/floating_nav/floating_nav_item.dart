@@ -54,6 +54,7 @@ class FloatingNavZoom extends StatelessWidget {
 class FloatingNavItem extends StatelessWidget {
   const FloatingNavItem({
     super.key,
+    this.navFocus,
     required this.destination,
     required this.selected,
     required this.iconSize,
@@ -64,6 +65,7 @@ class FloatingNavItem extends StatelessWidget {
     this.labelStyle,
   });
 
+  final FocusNode? navFocus;
   final NavigationDestination destination;
   final bool selected;
   final double iconSize;
@@ -127,6 +129,7 @@ class FloatingNavItem extends StatelessWidget {
       // focusable action detector gives every item a focus node in the
       // traversal order and maps Enter/Space (gamepad A) to [onTap].
       child: FocusableActionDetector(
+        focusNode: navFocus,
         actions: <Type, Action<Intent>>{
           ActivateIntent: CallbackAction<ActivateIntent>(
             onInvoke: (_) {
@@ -135,26 +138,39 @@ class FloatingNavItem extends StatelessWidget {
             },
           ),
         },
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onTap,
-          child: Center(
-            child: Transform.translate(
-              offset: Offset(nudge, 0),
-              child: TweenAnimationBuilder<double>(
-                tween: Tween(end: iconSize),
-                duration: FloatingNavBar.duration,
-                curve: FloatingNavBar.curve,
-                builder: (context, size, _) {
-                  if (!light) return themedItem(size, color);
-                  return TweenAnimationBuilder<Color?>(
-                    tween: ColorTween(end: color),
-                    duration: FloatingNavBar.duration,
-                    curve: FloatingNavBar.curve,
-                    builder: (context, animatedColor, _) =>
-                        themedItem(size, animatedColor ?? color),
-                  );
-                },
+        child: ListenableBuilder(
+          listenable: navFocus ?? FocusManager.instance,
+          builder: (context, child) => DecoratedBox(
+            position: DecorationPosition.foreground,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(30),
+              border: navFocus?.hasPrimaryFocus == true
+                  ? Border.all(color: const Color(0xff63e6ff), width: 3)
+                  : null,
+            ),
+            child: child,
+          ),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            child: Center(
+              child: Transform.translate(
+                offset: Offset(nudge, 0),
+                child: TweenAnimationBuilder<double>(
+                  tween: Tween(end: iconSize),
+                  duration: FloatingNavBar.duration,
+                  curve: FloatingNavBar.curve,
+                  builder: (context, size, _) {
+                    if (!light) return themedItem(size, color);
+                    return TweenAnimationBuilder<Color?>(
+                      tween: ColorTween(end: color),
+                      duration: FloatingNavBar.duration,
+                      curve: FloatingNavBar.curve,
+                      builder: (context, animatedColor, _) =>
+                          themedItem(size, animatedColor ?? color),
+                    );
+                  },
+                ),
               ),
             ),
           ),

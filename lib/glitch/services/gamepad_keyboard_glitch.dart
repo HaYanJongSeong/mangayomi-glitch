@@ -18,7 +18,18 @@ import 'dart:isolate';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart'
-    show FocusManager, FocusNode, FocusScopeNode;
+    show
+        FocusManager,
+        FocusNode,
+        FocusScopeNode,
+        ModalRoute,
+        EditableText,
+        EditableTextState,
+        Scrollable,
+        WidgetsBinding;
+import 'package:mangayomi/modules/widgets/floating_nav/floating_nav_item.dart';
+import 'package:mangayomi/modules/widgets/floating_nav_bar.dart'
+    show dispatchBottomPad;
 import 'package:mangayomi/glitch/services/gamepad_evdev_glitch.dart';
 import 'package:mangayomi/glitch/services/gamepad_pointer_glitch.dart';
 import 'package:mangayomi/utils/log/logger.dart';
@@ -47,6 +58,9 @@ const gamepadLogicalKeysGlitch = <GamepadControlGlitch, LogicalKeyboardKey>{
   GamepadControlGlitch.confirm: LogicalKeyboardKey.enter,
   GamepadControlGlitch.back: LogicalKeyboardKey.gameButtonB,
   GamepadControlGlitch.playPause: LogicalKeyboardKey.mediaPlayPause,
+  GamepadControlGlitch.menu: LogicalKeyboardKey.gameButtonSelect,
+  GamepadControlGlitch.previousTab: LogicalKeyboardKey.gameButtonLeft1,
+  GamepadControlGlitch.nextTab: LogicalKeyboardKey.gameButtonRight1,
 };
 
 /// Synthetic physical ids for injected events. The `0x0067` prefix does not
@@ -61,9 +75,58 @@ const gamepadPhysicalKeysGlitch = <GamepadControlGlitch, PhysicalKeyboardKey>{
   GamepadControlGlitch.confirm: PhysicalKeyboardKey(0x0067616d0005),
   GamepadControlGlitch.back: PhysicalKeyboardKey(0x0067616d0006),
   GamepadControlGlitch.playPause: PhysicalKeyboardKey(0x0067616d0007),
+  GamepadControlGlitch.menu: PhysicalKeyboardKey.gameButtonSelect,
+  GamepadControlGlitch.previousTab: PhysicalKeyboardKey.gameButtonLeft1,
+  GamepadControlGlitch.nextTab: PhysicalKeyboardKey.gameButtonRight1,
 };
 
 int _gamepadKeyStamp = 0;
+
+bool _focusVisibleBar() {
+  final origin = FocusManager.instance.primaryFocus?.context;
+  if (origin == null ||
+      !origin.mounted ||
+      origin.findAncestorWidgetOfExactType<EditableText>() != null) {
+    return false;
+  }
+  final route = ModalRoute.of(origin);
+  if (route == null || !route.isCurrent || !route.isFirst) {
+    return false;
+  }
+  for (final node in FocusManager.instance.rootScope.descendants) {
+    final target = node.context;
+    if (target == null ||
+        !target.mounted ||
+        !node.canRequestFocus ||
+        node.skipTraversal) {
+      continue;
+    }
+    final item = target.findAncestorWidgetOfExactType<FloatingNavItem>();
+    if (item == null ||
+        !item.selected ||
+        ModalRoute.of(target)?.isCurrent != true) {
+      continue;
+    }
+    if (target.findRenderObject()?.attached != true || node.rect.isEmpty) {
+      continue;
+    }
+    node.requestFocus();
+    return true;
+  }
+  return false;
+}
+
+bool _hasActiveImeCompositionGlitch() {
+  final context = FocusManager.instance.primaryFocus?.context;
+  if (context == null) return false;
+  final state = context.findAncestorStateOfType<EditableTextState>();
+  if (state == null) return false;
+  final composing = state.widget.controller.value.composing;
+  return composing.isValid && !composing.isCollapsed;
+}
+
+bool _isGamepadKeyEventGlitch(KeyEvent event) =>
+    gamepadPhysicalKeysGlitch.values.contains(event.physicalKey);
 
 /// Injects [event] the way the engine delivers a native key: first update
 /// [HardwareKeyboard]'s state (and its global handlers), then hand the event
@@ -77,11 +140,45 @@ int _gamepadKeyStamp = 0;
 /// API migration local.
 bool injectGamepadKeyEventGlitch(KeyEvent event) {
   HardwareKeyboard.instance.handleKeyEvent(event);
+  // While a Korean (or any IME) composition is active in the focused text
+  // field, injected pad keys must not reach text editing shortcuts: an arrow
+  // commits/breaks the composition and Enter submits half a syllable. Swallow
+  // the pad event and leave the IME alone until the composition settles.
+  if (_isGamepadKeyEventGlitch(event) && _hasActiveImeCompositionGlitch()) {
+    return true;
+  }
+  if (dispatchBottomPad(event)) return true;
   // ignore: deprecated_member_use
   final handler = ServicesBinding.instance.keyEventManager.keyMessageHandler;
   if (handler == null) return false;
   // ignore: deprecated_member_use
-  return handler(KeyMessage(<KeyEvent>[event], null));
+  final handled = handler(KeyMessage(<KeyEvent>[event], null));
+  final origin = FocusManager.instance.primaryFocus;
+  if (event is KeyDownEvent &&
+      event.logicalKey == LogicalKeyboardKey.arrowDown &&
+      origin != null &&
+      origin is! FocusScopeNode) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (FocusManager.instance.primaryFocus != origin) return;
+      final ctx = origin.context;
+      if (ctx == null ||
+          !ctx.mounted ||
+          ctx.findAncestorWidgetOfExactType<EditableText>() != null ||
+          ctx.findAncestorWidgetOfExactType<FloatingNavItem>() != null) {
+        return;
+      }
+      final route = ModalRoute.of(ctx);
+      if (route == null || !route.isCurrent || !route.isFirst) return;
+      final position = Scrollable.maybeOf(ctx)?.position;
+      if (position != null &&
+          (position.isScrollingNotifier.value || position.extentAfter > 1)) {
+        return;
+      }
+      _focusVisibleBar();
+    });
+    WidgetsBinding.instance.scheduleFrame();
+  }
+  return handled;
 }
 
 /// Gives the gamepad a starting point on desktop screens that never requested
@@ -180,6 +277,15 @@ class GamepadKeyInjectorGlitch {
     _repeats[control]?.cancel();
     _repeats[control] = Timer(repeatDelay, () {
       if (_disposed || !_pressed.contains(control)) return;
+      // Holding down crosses the nested page route even if it keeps
+      // consuming arrow keys on an unrelated focus target.
+      if (control == GamepadControlGlitch.down &&
+          dispatch == injectGamepadKeyEventGlitch &&
+          FocusManager.instance.primaryFocus?.context
+                  ?.findAncestorWidgetOfExactType<FloatingNavItem>() !=
+              null) {
+        return;
+      }
       _emit(control, _KeyEdge.repeat);
       _repeats[control] = Timer.periodic(repeatInterval, (_) {
         if (_disposed || !_pressed.contains(control)) {
@@ -231,14 +337,13 @@ class GamepadKeyInjectorGlitch {
     }
   }
 
-  static bool _isDirection(GamepadControlGlitch control) =>
-      switch (control) {
-        GamepadControlGlitch.up ||
-        GamepadControlGlitch.down ||
-        GamepadControlGlitch.left ||
-        GamepadControlGlitch.right => true,
-        _ => false,
-      };
+  static bool _isDirection(GamepadControlGlitch control) => switch (control) {
+    GamepadControlGlitch.up ||
+    GamepadControlGlitch.down ||
+    GamepadControlGlitch.left ||
+    GamepadControlGlitch.right => true,
+    _ => false,
+  };
 }
 
 class _ReaderHandleGlitch {
@@ -326,13 +431,16 @@ class GamepadGlitch with WindowListener {
     gamepadLogGlitch(
       'adapter starting (diagnostics=${gamepadDiagnosticsVerboseGlitch ? 1 : 0})',
     );
-    windowManager.isMinimized().then((minimized) {
-      if (_disposed) return;
-      gamepadLogGlitch('initial window minimized=$minimized');
-      _windowMinimized = minimized;
-    }, onError: (Object error) {
-      gamepadLogGlitch('initial isMinimized failed: $error (assuming shown)');
-    });
+    windowManager.isMinimized().then(
+      (minimized) {
+        if (_disposed) return;
+        gamepadLogGlitch('initial window minimized=$minimized');
+        _windowMinimized = minimized;
+      },
+      onError: (Object error) {
+        gamepadLogGlitch('initial isMinimized failed: $error (assuming shown)');
+      },
+    );
     _scanTimer = Timer.periodic(scanInterval, (_) => _scan());
     _scan();
   }
@@ -374,7 +482,10 @@ class GamepadGlitch with WindowListener {
     if (foundKey != _lastFound) {
       _lastFound = foundKey;
       final names = found
-          .map((p) => '${p.split('/').last}(${GamepadEvdevScannerGlitch.nameOf(p) ?? '?'})')
+          .map(
+            (p) =>
+                '${p.split('/').last}(${GamepadEvdevScannerGlitch.nameOf(p) ?? '?'})',
+          )
           .join(', ');
       gamepadLogGlitch('scan found ${found.length}: $names');
     }
@@ -528,7 +639,9 @@ class GamepadGlitch with WindowListener {
       return;
     }
     if (gamepadDiagnosticsVerboseGlitch) {
-      gamepadLogGlitch('control ${control.name} ${isPressed ? "press" : "release"}');
+      gamepadLogGlitch(
+        'control ${control.name} ${isPressed ? "press" : "release"}',
+      );
     }
     injector.handleControl(control, isPressed);
   }

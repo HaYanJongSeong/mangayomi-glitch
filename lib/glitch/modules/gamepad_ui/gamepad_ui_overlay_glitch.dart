@@ -1,3 +1,4 @@
+import 'package:flutter/rendering.dart' show MatrixUtils;
 import 'package:material_ui/material_ui.dart';
 import 'package:mangayomi/glitch/services/gamepad_keyboard_glitch.dart';
 import 'package:mangayomi/glitch/services/gamepad_pointer_glitch.dart';
@@ -30,6 +31,13 @@ class _GamepadUiOverlayGlitchState extends State<GamepadUiOverlayGlitch>
   Size? _windowSize;
   bool _refreshScheduled = false;
 
+  /// Last focused widget per focus scope, so closing a dialog/popup or
+  /// returning from a pushed page can put the pad back where it was.
+  final List<(FocusScopeNode, FocusNode)> _focusHistory = [];
+  bool _sawWidgetFocus = false;
+  bool _recoveryScheduled = false;
+  bool _recoveringFocus = false;
+
   @override
   void initState() {
     super.initState();
@@ -53,7 +61,81 @@ class _GamepadUiOverlayGlitchState extends State<GamepadUiOverlayGlitch>
   }
 
   void _onFocusChanged() {
+    final focus = FocusManager.instance.primaryFocus;
+    if (focus != null &&
+        focus is! FocusScopeNode &&
+        focus.context?.mounted == true) {
+      _sawWidgetFocus = true;
+      final scope = focus.nearestScope;
+      if (scope != null) {
+        _focusHistory.removeWhere((e) => e.$1 == scope || e.$2 == focus);
+        _focusHistory.add((scope, focus));
+        if (_focusHistory.length > 8) _focusHistory.removeAt(0);
+      }
+    }
     _scheduleRefresh();
+    _scheduleFocusRecovery();
+  }
+
+  bool _isReachableFocus(FocusNode node) {
+    final context = node.context;
+    if (context == null ||
+        !context.mounted ||
+        !node.canRequestFocus ||
+        node.skipTraversal) {
+      return false;
+    }
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isCurrent) return false;
+    final renderObject = context.findRenderObject();
+    if (renderObject == null || !renderObject.attached) return false;
+    if (node.rect.isEmpty) return false;
+    var hidden = false;
+    context.visitAncestorElements((element) {
+      final widget = element.widget;
+      if (widget is Offstage && widget.offstage) {
+        hidden = true;
+        return false;
+      }
+      return true;
+    });
+    return !hidden;
+  }
+
+  /// After a route/popup opens or closes, Flutter can leave focus on a bare
+  /// [FocusScopeNode]. While a pad is connected, put focus back on the widget
+  /// that had it (or the first focusable widget of the new route) so the
+  /// d-pad works immediately and closing a popup returns to its trigger.
+  void _scheduleFocusRecovery() {
+    if (_recoveryScheduled || !_sawWidgetFocus) return;
+    _recoveryScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _recoveryScheduled = false;
+      if (!mounted ||
+          _recoveringFocus ||
+          !GamepadGlitch.connected.value) {
+        return;
+      }
+      final focus = FocusManager.instance.primaryFocus;
+      if (focus is! FocusScopeNode) return;
+      FocusNode? restore;
+      for (final entry in _focusHistory.reversed) {
+        if (entry.$1 == focus && _isReachableFocus(entry.$2)) {
+          restore = entry.$2;
+          break;
+        }
+      }
+      _recoveringFocus = true;
+      try {
+        if (restore != null) {
+          restore.requestFocus();
+        } else {
+          focusFirstWidgetForGamepadGlitch();
+        }
+      } finally {
+        _recoveringFocus = false;
+      }
+    });
   }
 
   void _scheduleRefresh() {
@@ -61,7 +143,10 @@ class _GamepadUiOverlayGlitchState extends State<GamepadUiOverlayGlitch>
     _refreshScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _refreshScheduled = false;
-      if (mounted) _refreshFocus();
+      if (!mounted) return;
+      _refreshFocus();
+      // Observe layout changes without requesting extra frames.
+      if (_lastFocus != null && _lastFocus is! FocusScopeNode) _scheduleRefresh();
     });
   }
 
@@ -74,14 +159,15 @@ class _GamepadUiOverlayGlitchState extends State<GamepadUiOverlayGlitch>
     if (focus != null && focus is! FocusScopeNode && context != null) {
       final box = context.findRenderObject();
       if (box is RenderBox && box.attached && box.hasSize) {
-        final topLeft = box.localToGlobal(Offset.zero);
-        rect = topLeft & box.size;
-        final stackBox =
-            _stackKey.currentContext?.findRenderObject() as RenderBox?;
-        if (stackBox != null && stackBox.attached) {
-          rect = rect.shift(-stackBox.localToGlobal(Offset.zero));
+        final stack = _stackKey.currentContext?.findRenderObject();
+        if (stack is RenderBox && stack.attached && stack.hasSize) {
+          final bounds = MatrixUtils.transformRect(box.getTransformTo(stack), Offset.zero & box.size);
+          if (bounds.isFinite && bounds.width >= 2 && bounds.height >= 2 &&
+              bounds.overlaps(Offset.zero & stack.size) &&
+              !(bounds.width >= stack.size.width * .98 && bounds.height >= stack.size.height * .95)) {
+            rect = bounds;
+          }
         }
-        if (rect.width < 2 || rect.height < 2) rect = null;
       }
     }
     if (mounted && rect != _focusRect) {
@@ -268,8 +354,10 @@ class _FocusRingPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    final visible = rect.inflate(4).intersect((Offset.zero & size).deflate(4));
+    if (visible.width < 6 || visible.height < 6) return;
     final rrect = RRect.fromRectAndRadius(
-      rect.inflate(4),
+      visible,
       const Radius.circular(14),
     );
     final glow = Paint()

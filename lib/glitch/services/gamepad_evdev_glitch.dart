@@ -20,7 +20,18 @@ import 'dart:typed_data';
 import 'package:ffi/ffi.dart' as pffi;
 
 /// The controls a gamepad contributes to the app's key navigation.
-enum GamepadControlGlitch { up, down, left, right, confirm, back, playPause }
+enum GamepadControlGlitch {
+  up,
+  down,
+  left,
+  right,
+  confirm,
+  back,
+  playPause,
+  menu,
+  previousTab,
+  nextTab,
+}
 
 /// Analog stick axes that drive the virtual mouse pointer.
 enum GamepadPointerAxisGlitch { leftX, leftY, rightX, rightY }
@@ -317,6 +328,9 @@ class GamepadEvdevDecoderGlitch {
 
   Set<GamepadControlGlitch> _computeActive() {
     final active = <GamepadControlGlitch>{};
+    if (_buttons.contains(0x13a)) active.add(GamepadControlGlitch.menu);
+    if (_buttons.contains(0x136)) active.add(GamepadControlGlitch.previousTab);
+    if (_buttons.contains(0x137)) active.add(GamepadControlGlitch.nextTab);
     if (_buttons.contains(GamepadEvdevCodeGlitch.btnSouth)) {
       active.add(GamepadControlGlitch.confirm);
     }

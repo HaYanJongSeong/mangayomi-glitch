@@ -70,6 +70,18 @@ class SourceRepository {
       .isActiveEqualTo(true)
       .findAllSync();
 
+  /// Added sources of [itemType] through the (itemType, isAdded) index.
+  ///
+  /// One stream for both the active list and the category counts: the
+  /// Sources screen needs every added source to compute "on/total" anyway,
+  /// so a second watch (the code non-empty filter scan) only duplicated the
+  /// same rows. Callers split on isActive / sourceCode.
+  Stream<List<Source>> watchAddedByItemTypeGlitch(ItemType itemType) => isar
+      .sources
+      .where()
+      .itemTypeIsAddedEqualTo(itemType, true)
+      .watch(fireImmediately: true);
+
   // Use composite index (itemType, isAdded) via where() for an index scan,
   // then narrow to isActive=true with a secondary filter on the small result set.
   Stream<List<Source>> watchAddedAndActiveByItemType(ItemType itemType) => isar

@@ -194,6 +194,10 @@ SourceCategoryGlitch classifySourceGlitch(
   Source source, [
   SourceCategoryCatalogGlitch? catalog,
 ]) {
+  // AV in the display name overrides stale catalog entries.
+  if (RegExp('[aAａＡ][vVｖＶ]').hasMatch(source.name ?? '')) {
+    return SourceCategoryGlitch.adult;
+  }
   final hit = catalog?.lookup(source);
   if (hit != null) return hit;
   if (adultSourcePatternGlitch.hasMatch(

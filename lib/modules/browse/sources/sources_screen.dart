@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:mangayomi/glitch/modules/browse/sources/source_layout_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/providers/browse_layout_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/repositories/source_size_glitch.dart'; // GLITCH
@@ -28,6 +29,31 @@ final getSourcesStreamProvider = StreamProvider.family<List<Source>, ItemType>((
   ); // GLITCH
 });
 
+/// GLITCH: both lists the Sources screen needs, split from one Isar watch.
+typedef SourceListsGlitch = ({List<Source> active, List<Source> added});
+
+SourceListsGlitch splitSourceListsGlitch(List<Source> rows) => (
+  active: [
+    for (final source in rows)
+      if (source.isActive == true) source,
+  ],
+  added: [
+    for (final source in rows)
+      if (source.isAdded == true &&
+          (source.sourceCode ?? '').isNotEmpty)
+        source,
+  ],
+);
+
+final getSourceListsStreamProvider =
+    StreamProvider.family<SourceListsGlitch, ItemType>((ref, itemType) {
+      return repairSourcesGlitch(
+        () => sourceRepository
+            .watchAddedByItemTypeGlitch(itemType)
+            .map(splitSourceListsGlitch),
+      );
+    });
+
 /// Every added source of [itemType] with code, including the ones switched off:
 /// used for the category counts and the header checkbox state.
 final getAddedSourcesStreamProvider =
@@ -55,6 +81,7 @@ class SourcesScreen extends ConsumerStatefulWidget {
 }
 
 class _SourcesScreenState extends ConsumerState<SourcesScreen> {
+  final _open = <SourceCategoryGlitch>{};
   final controller = ScrollController();
 
   // Stable focus nodes per source id (checkbox / source / Latest / Pin) so
@@ -146,10 +173,42 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
         allInCategory.every((s) => s.isActive == true);
     return Padding(
       padding: const EdgeInsets.only(top: ShioriSpace.s4),
-      child: SourceCategoryHeaderGlitch(
-        category: category,
-        sources: allInCategory,
-        onToggle: () => _setActive(allInCategory, !allActive),
+      child: CallbackShortcuts(
+        bindings: {
+          const SingleActivator(
+            LogicalKeyboardKey.arrowRight,
+            includeRepeats: false,
+          ): () =>
+              setState(() => _open.add(category)),
+          const SingleActivator(
+            LogicalKeyboardKey.arrowLeft,
+            includeRepeats: false,
+          ): () =>
+              setState(() => _open.remove(category)),
+        },
+        child: ListTile(
+          key: ValueKey('folder-${category.keyGlitch}'),
+          leading: Checkbox(
+            key: ValueKey('source-category-${category.keyGlitch}'),
+            tristate: true,
+            value: allActive
+                ? true
+                : allInCategory.any((e) => e.isActive == true)
+                ? null
+                : false,
+            onChanged: (_) => _setActive(allInCategory, !allActive),
+          ),
+          title: Text(category.labelGlitch(context.koGlitch)),
+          subtitle: Text(
+            '${allInCategory.where((e) => e.isActive == true).length}/${allInCategory.length}',
+          ),
+          trailing: Icon(
+            _open.contains(category) ? Icons.expand_less : Icons.expand_more,
+          ),
+          onTap: () => setState(() {
+            if (!_open.add(category)) _open.remove(category);
+          }),
+        ),
       ),
     );
   }
@@ -199,7 +258,9 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
   @override
   Widget build(BuildContext context) {
     final l10n = l10nLocalizations(context)!;
-    final sourcesStream = ref.watch(getSourcesStreamProvider(widget.itemType));
+    final sourcesStream = ref.watch(
+      getSourceListsStreamProvider(widget.itemType),
+    );
     final tvHorizontalInset = tvHorizontalSafeInset(context);
 
     return Padding(
@@ -209,7 +270,8 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
         right: tvHorizontalInset,
       ),
       child: sourcesStream.when(
-        data: (snapshotData) {
+        data: (sourceLists) {
+          final snapshotData = sourceLists.active;
           final showNSFW = ref.watch(showNSFWStateProvider);
           final catalog =
               ref.watch(sourceCategoryCatalogGlitchProvider).asData?.value ??
@@ -217,15 +279,13 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
           final sources = snapshotData
               .where((e) => showNSFW || !(e.isNsfw ?? false))
               .toList();
-          final added =
-              (ref
-                          .watch(getAddedSourcesStreamProvider(widget.itemType))
-                          .asData
-                          ?.value ??
-                      snapshotData)
-                  .where((e) => e.isAdded == true)
-                  .toList();
-          if (sources.isEmpty) {
+          final added = sourceLists.added
+              .where(
+                (e) =>
+                    e.isAdded == true && (showNSFW || !(e.isNsfw ?? false)),
+              )
+              .toList();
+          if (sources.isEmpty && added.isEmpty) {
             return _emptyState(hasAddedSources: added.isNotEmpty);
           }
           final layoutGlitch =
@@ -247,12 +307,16 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
             (allByCategory[category] ??= []).add(source);
           }
           final categories = SourceCategoryGlitch.values
-              .where((c) => (visibleByCategory[c]?.isNotEmpty ?? false))
+              .where(
+                (c) =>
+                    allByCategory.containsKey(c) ||
+                    visibleByCategory.containsKey(c),
+              )
               .toList();
           final orderedByCategory = <SourceCategoryGlitch, List<Source>>{
             for (final category in categories)
               category: _ordered(
-                visibleByCategory[category]!,
+                visibleByCategory[category] ?? <Source>[],
                 orderGlitch,
                 hideRecent,
               ),
@@ -273,11 +337,12 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
                       allByCategory[category] ?? visibleByCategory[category]!,
                     ),
                   ),
-                  SliverList.builder(
-                    itemCount: orderedByCategory[category]!.length,
-                    itemBuilder: (context, index) =>
-                        _row(orderedByCategory[category]![index]),
-                  ),
+                  if (_open.contains(category))
+                    SliverList.builder(
+                      itemCount: orderedByCategory[category]!.length,
+                      itemBuilder: (context, index) =>
+                          _row(orderedByCategory[category]![index]),
+                    ),
                 ],
                 SliverToBoxAdapter(
                   child: Column(
@@ -299,8 +364,9 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
         },
         error: (error, _) => ErrorState(
           detail: error.toString(),
-          onRetry: () =>
-              ref.invalidate(getSourcesStreamProvider(widget.itemType)),
+          onRetry: () => ref.invalidate(
+            getSourceListsStreamProvider(widget.itemType),
+          ),
         ),
         loading: () => const ShioriLoading(),
       ),

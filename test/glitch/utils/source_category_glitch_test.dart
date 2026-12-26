@@ -15,6 +15,12 @@ void main() {
 ]
 ''');
 
+    for (final name in ['AV모아', '다av', 'JAvMix', 'ＬＡＶ']) {
+      expect(
+        classifySourceGlitch(Source(id: 20, name: name), catalog),
+        SourceCategoryGlitch.adult,
+      );
+    }
     expect(catalog.byId[10], SourceCategoryGlitch.manga);
     expect(catalog.byId.containsKey(50), isFalse);
 
