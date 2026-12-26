@@ -389,20 +389,12 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
   }
 
   void onSubDelayChanged() {
-    final nativePlayer = mpvBridgePlayer.platform as NativePlayer;
-    final delayMs = int.tryParse(mpvSubDelayController.text);
-    if (delayMs != null) {
-      final namePtr = "sub-delay".toNativeUtf8();
-      final valuePtr = calloc<Double>(1)..value = delayMs / 1000;
-      nativePlayer.mpv.mpv_set_property(
-        nativePlayer.ctx,
-        namePtr.cast(),
-        generated.mpv_format.MPV_FORMAT_DOUBLE,
-        valuePtr.cast(),
-      );
-      malloc.free(namePtr);
-      malloc.free(valuePtr);
-    }
+    final delayMs = int.tryParse(mpvSubDelayController.text.trim());
+    if (delayMs == null) return;
+    final platform = mpvBridgePlayer.platform;
+    if (platform is! NativePlayer) return;
+    final clamped = delayMs.clamp(-60000, 60000);
+    unawaited(platform.setProperty('sub-delay', '${clamped / 1000}'));
   }
 
   /// Applies the audio delay typed or stepped in the player, in
@@ -420,25 +412,12 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
   }
 
   void onSubSpeedChanged() {
-    final nativePlayer = mpvBridgePlayer.platform as NativePlayer;
-    final speed = double.tryParse(mpvSubSpeedController.text);
-    if (speed != null) {
-      final namePtr = "sub-speed".toNativeUtf8();
-      final valuePtr = calloc<Double>(1)
-        ..value = speed < 0.1
-            ? 0.1
-            : speed > 10
-            ? 10
-            : speed;
-      nativePlayer.mpv.mpv_set_property(
-        nativePlayer.ctx,
-        namePtr.cast(),
-        generated.mpv_format.MPV_FORMAT_DOUBLE,
-        valuePtr.cast(),
-      );
-      malloc.free(namePtr);
-      malloc.free(valuePtr);
-    }
+    final platform = mpvBridgePlayer.platform;
+    if (platform is! NativePlayer) return;
+    final speed = double.tryParse(mpvSubSpeedController.text.trim());
+    if (speed == null || !speed.isFinite) return;
+    final clamped = speed.clamp(0.1, 10.0);
+    unawaited(platform.setProperty('sub-speed', '$clamped'));
   }
 
   Future<void> loadAndroidFont({bool externalGlitch = false}) async { // GLITCH

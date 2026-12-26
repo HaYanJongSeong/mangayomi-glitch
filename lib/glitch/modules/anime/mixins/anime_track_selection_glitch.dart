@@ -8,19 +8,32 @@ extension _AnimeTrackSelectionGlitch<T extends riv.ConsumerStatefulWidget>
     if (!subtitleStartupGlitch.finished) {
       // GLITCH
       final sources = firstVideoForTracks.subtitles ?? [];
+      final sourceTrack = findPreferredSourceSubtitleTrack(sources);
+      final embeddedTrack = _findPreferredSubtitleTrack(
+        trackPlayer.state.tracks.subtitle
+            .where((t) => t.id != 'auto' && t.id != 'no')
+            .toList(),
+      );
+      final sourceFallback = sourceTrack ?? sources.firstOrNull;
+      // A Korean embedded track beats a source track in another language.
+      final preferEmbedded =
+          embeddedTrack != null &&
+          (sourceFallback == null ||
+              subtitleTrackScoreGlitch(
+                    embeddedTrack,
+                    preferredLanguage: defaultSubtitleLanguage,
+                  ) >
+                  subtitleSourceTrackScoreGlitch(
+                    sourceFallback,
+                    preferredLanguage: defaultSubtitleLanguage,
+                  ));
       unawaited(
         subtitleStartupGlitch.select(
           startupSubtitleTrackGlitch(
             active: activeSubtitleTrack,
             enabled: subtitlesOnByDefault,
-            source:
-                findPreferredSourceSubtitleTrack(sources) ??
-                sources.firstOrNull,
-            embedded: _findPreferredSubtitleTrack(
-              trackPlayer.state.tracks.subtitle
-                  .where((t) => t.id != 'auto' && t.id != 'no')
-                  .toList(),
-            ),
+            source: preferEmbedded ? null : sourceFallback,
+            embedded: embeddedTrack,
           ),
           (track) => setSubtitleTrack(track, initialGlitch: true),
         ),
@@ -66,6 +79,19 @@ extension _AnimeTrackSelectionGlitch<T extends riv.ConsumerStatefulWidget>
             subtitleStartupGlitch.finished, // GLITCH
       );
       if (!mounted || active == null) return; // GLITCH
+      if (active.id == 'auto') return;
+      if (active.id == 'no') {
+        // An external sidecar track can report `sid=no` for a moment while
+        // mpv reloads or right after `sub-add`; do not throw away the
+        // concrete track the viewer picked unless they picked Off.
+        final current = activeSubtitleTrack;
+        if (current != null && current.id != 'no' && current.id != 'auto') {
+          final canonical = subtitleTracksGlitch(
+            trackPlayer,
+          ).canonical(current);
+          if (canonical.uri || canonical.data) return;
+        }
+      }
       if (active.id != 'auto') {
         if (activeSubtitleTrack?.id != active.id ||
             activeSubtitleTrack?.title != active.title ||

@@ -20,6 +20,12 @@ File? mihonPlaybackRootsGlitch(int? sourceId, {required bool isLocal}) {
 
 Map<String, String> playbackNetworkOptionsGlitch(File? roots) => {
   'network-timeout': '35',
+  if (Platform.isLinux) ...{
+    'cache': 'auto',
+    'demuxer-readahead-secs': '30',
+    'demuxer-max-bytes': '64MiB',
+    'cache-pause-wait': '2',
+  },
   'tls-verify': roots == null ? 'no' : 'yes',
   if (roots != null) 'tls-ca-file': roots.path,
 };

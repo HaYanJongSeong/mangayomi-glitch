@@ -3,6 +3,7 @@ import 'package:mangayomi/providers/l10n_providers.dart'; // GLITCH
 import 'package:mangayomi/eval/model/m_bridge.dart' show botToast; // GLITCH
 import 'package:mangayomi/glitch/modules/anime/utils/subtitle_sync_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/modules/anime/utils/subtitle_tracks_glitch.dart'; // GLITCH
+import 'package:mangayomi/glitch/services/subtitle_preference_glitch.dart'; // GLITCH
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -87,36 +88,17 @@ mixin AnimeTrackSelectionMixin<T extends riv.ConsumerStatefulWidget>
     return activeSubtitleTrack ?? playerSubtitle;
   }
 
-  SubtitleTrack? _findPreferredSubtitleTrack(List<SubtitleTrack> tracks) {
-    if (tracks.isEmpty) return null;
-    final pref = defaultSubtitleLanguage.trim().toLowerCase();
-    if (pref.isNotEmpty && pref != 'auto') {
-      for (final track in tracks) {
-        if (track.id == 'no' || track.id == 'auto') continue;
-        if (audioTrackLanguagesMatch(track.language, pref) ||
-            audioTrackLanguagesMatch(track.title, pref)) {
-          return track;
-        }
-      }
-    }
-    return tracks.firstWhere(
-      (t) => t.id != 'no' && t.id != 'auto',
-      orElse: () => tracks.first,
-    );
-  }
+  SubtitleTrack? _findPreferredSubtitleTrack(List<SubtitleTrack> tracks) =>
+      selectPreferredSubtitleTrackGlitch(
+        tracks,
+        preferredLanguage: defaultSubtitleLanguage,
+      ); // GLITCH
 
-  vid.Track? findPreferredSourceSubtitleTrack(List<vid.Track> tracks) {
-    if (tracks.isEmpty) return null;
-    final pref = defaultSubtitleLanguage.trim().toLowerCase();
-    if (pref.isNotEmpty && pref != 'auto') {
-      for (final track in tracks) {
-        if (audioTrackLanguagesMatch(track.label, pref)) {
-          return track;
-        }
-      }
-    }
-    return null;
-  }
+  vid.Track? findPreferredSourceSubtitleTrack(List<vid.Track> tracks) =>
+      selectPreferredSourceSubtitleGlitch(
+        tracks,
+        preferredLanguage: defaultSubtitleLanguage,
+      ); // GLITCH
 
   bool isSubtitleTrackSelected(
     SubtitleTrack? candidate,

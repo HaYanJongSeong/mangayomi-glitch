@@ -586,6 +586,14 @@ void main() {
         await ref
             .read(videoInterpolationAdaptiveProviderGlitch.notifier)
             .set(true);
+        if (Platform.isLinux) {
+          await Future<void>.delayed(Duration.zero);
+          expect(player.platform.callbacks.containsKey('container-fps'), isFalse);
+          expect(player.platform.values['vf'], isNull);
+          runtime.close();
+          await player.stream.close();
+          return;
+        }
         await until(() => player.platform.callbacks.containsKey('container-fps'));
         await player.platform.callbacks['container-fps']!('30.000000');
         await until(() => player.platform.values['vf'] != null);

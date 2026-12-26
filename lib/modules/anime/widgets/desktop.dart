@@ -444,6 +444,14 @@ class _DesktopControllerWidgetState
           Focus(
             autofocus: true,
             focusNode: _playerFocusNode,
+            onKeyEvent: (node, event) {
+              if (node.hasPrimaryFocus && event is KeyDownEvent &&
+                  event.physicalKey == const PhysicalKeyboardKey(0x0067616d0005)) {
+                player.playOrPause();
+                return KeyEventResult.handled;
+              }
+              return KeyEventResult.ignored;
+            },
             child: Listener(
               onPointerSignal: (e) {
                 if (e is PointerScrollEvent) {

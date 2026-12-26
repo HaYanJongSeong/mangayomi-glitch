@@ -1,10 +1,6 @@
-// GLITCH: external mpv (Vulkan output) with adaptive MAKO frame generation.
-//
-// The embedded player renders through media_kit's OpenGL texture, so Vulkan
-// implicit layers (MAKO Renderer, lsfg-vk) cannot attach to it. This option
-// hands the resolved stream URL to a separate mpv process that outputs with
-// `--vo=gpu --gpu-api=vulkan` and runs under MAKO's adaptive scheduler with
-// the display refresh rate as its target fps.
+// AppRun owns MAKO on Vulkan; legacy Linux builds can embed mpv on X11.
+import 'package:mangayomi/glitch/services/mako_hud_glitch.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -18,8 +14,20 @@ import 'package:path_provider/path_provider.dart';
 /// (`glitch_external_player_mode`). Legacy `mako` counts as on; legacy
 /// `lsfg`/`off` count as off.
 class ExternalPlayerSettingsGlitch {
+  // AppRun selects the renderer before Dart starts. Saving the switch must
+  // never change the active session, even when switching episodes.
+  static final engineActive =
+      Platform.isLinux && engineEnabled(Platform.environment);
+
+  static bool engineEnabled(Map<String, String> env) =>
+      env['FLUTTER_LINUX_RENDERER'] == 'vulkan' &&
+      env['ENABLE_MAKO'] == '1' &&
+      env['MANGAYOMI_MAKO_ENGINE'] == '1';
+
+  static bool get useEmbeddedMpv => !Platform.isLinux && !engineActive && mako.value;
+
   static const fileName = 'glitch_external_player_mode';
-  static final ValueNotifier<bool> mako = ValueNotifier<bool>(false);
+  static final ValueNotifier<bool> mako = ValueNotifier<bool>(Platform.isLinux);
 
   static Future<File> _file() async => File(
     '${(await getApplicationSupportDirectory()).path}'
@@ -33,7 +41,10 @@ class ExternalPlayerSettingsGlitch {
 
   static Future<void> load() async {
     try {
-      mako.value = decodeMakoGlitch(await (await _file()).readAsString());
+      final file = await _file();
+      mako.value = await file.exists()
+          ? decodeMakoGlitch(await file.readAsString())
+          : Platform.isLinux;
     } catch (_) {
       mako.value = false;
     }
@@ -74,7 +85,9 @@ abstract final class ExternalMpvGlitch {
   /// then the usual system locations.
   static String? findMpv() {
     final override = Platform.environment['MANGAYOMI_MPV'];
-    if (override != null && override.isNotEmpty && File(override).existsSync()) {
+    if (override != null &&
+        override.isNotEmpty &&
+        File(override).existsSync()) {
       return override;
     }
     final home = Platform.environment['HOME'] ?? '';
@@ -96,13 +109,10 @@ abstract final class ExternalMpvGlitch {
   }
 
   /// Environment overrides for adaptive MAKO frame generation targeting
-  /// [targetFps] (the display refresh rate). MAKO's adaptive scheduler picks
+  /// 60 fps (independent of [targetFps]). MAKO's adaptive scheduler picks
   /// the multiplier and sheds load by itself; no fixed multiplier is passed.
   /// The parent environment is kept (HOME, DISPLAY, WAYLAND_DISPLAY, XDG_*).
   static Map<String, String> environmentFor({double targetFps = 60}) {
-    final fps = targetFps.isFinite && targetFps >= 30 && targetFps <= 240
-        ? targetFps.round()
-        : 60;
     return <String, String>{
       'ENABLE_MAKO': '1',
       'MAKO_ENV': '1',
@@ -110,8 +120,15 @@ abstract final class ExternalMpvGlitch {
       'MAKO_FRAME_GENERATION_ENABLED': '1',
       'MAKO_FRAME_GENERATION_PROVISIONED': '1',
       'MAKO_ADAPTIVE': '1',
-      'MAKO_TARGET_FPS': '$fps',
+      'MAKO_TARGET_FPS': '60',
       'MAKO_ADAPTIVE_TARGET_REFRESH_RATE': '0',
+      'MAKO_ADAPTIVE_AUTO_BASE_FPS_CAP': '0',
+      'MAKO_ADAPTIVE_FRACTIONAL_REAL_FRAME_PRIORITY': 'auto',
+      'MAKO_ADAPTIVE_MAX_MULTIPLIER': '3',
+      'MAKO_ADAPTIVE_STABLE_CADENCE': '1',
+      'MAKO_DYNAMIC_CADENCE_RECOVERY': '1',
+      'MAKO_DYNAMIC_CADENCE_PROBE_INTERVAL_SECONDS': '3',
+      'MAKO_BASE_FPS_CAP': '0',
       'MAKO_FLOW_SCALE': '0.8',
       'MAKO_FG_MODE': 'balanced',
       'DISABLE_LSFGVK': '1',
@@ -126,22 +143,21 @@ abstract final class ExternalMpvGlitch {
     Duration start = Duration.zero,
     String? title,
     String? ipcPath,
-    int? wid,
+    required int wid,
   }) {
-    final hasDisplay = (Platform.environment['DISPLAY'] ?? '').isNotEmpty;
-    // mpv only supports `--wid` on X11/Windows; force the X11 Vulkan context
-    // when embedding into an X11 child window.
-    final gpuContext = wid != null
-        ? 'x11vk'
-        : (hasDisplay ? 'x11vk' : 'waylandvk');
+    if (wid <= 0 || wid > 0xffffffff) throw ArgumentError.value(wid, 'wid');
     final args = <String>[
       '--no-config',
-      '--force-window=yes',
+      '--force-window=no',
       '--keep-open=no',
-      '--vo=gpu',
+      '--vo=gpu-next',
+      '--target-colorspace-hint=no',
+      '--target-prim=bt.709',
+      '--target-trc=srgb',
+      '--dither-depth=8',
       '--gpu-api=vulkan',
-      '--gpu-context=$gpuContext',
-      if (wid != null) '--wid=$wid',
+      '--gpu-context=x11vk',
+      '--wid=$wid',
       '--hwdec=auto-safe',
       '--osc=yes',
       '--osd-level=1',
@@ -151,6 +167,7 @@ abstract final class ExternalMpvGlitch {
         '--start=${(start.inMilliseconds / 1000).toStringAsFixed(3)}',
       if (ipcPath != null) '--input-ipc-server=$ipcPath',
       ..._headerArgs(headers),
+      '--',
       url,
     ];
     return args;
@@ -175,8 +192,7 @@ abstract final class ExternalMpvGlitch {
   }
 
   /// Starts external mpv for [url] with adaptive MAKO targeting [targetFps].
-  /// When [wid] is set, mpv is embedded into that X11 child window (XWayland)
-  /// instead of opening its own window. Returns null when no mpv is installed.
+  /// Only accept an X11 child; wait for video output before taking over.
   static Future<ExternalMpvSessionGlitch?> launch({
     required String url,
     Map<String, String>? headers,
@@ -184,7 +200,7 @@ abstract final class ExternalMpvGlitch {
     String? title,
     double targetFps = 60,
     void Function(Duration position)? onPosition,
-    int? wid,
+    required int wid,
   }) async {
     final mpv = findMpv();
     if (mpv == null) {
@@ -205,30 +221,47 @@ abstract final class ExternalMpvGlitch {
       ipcPath: ipcPath,
       wid: wid,
     );
-    final environment = environmentFor(targetFps: targetFps);
+    final environment = Map<String, String>.of(Platform.environment)
+      ..removeWhere((key, _) => key.startsWith('MAKO_'))
+      ..addAll(environmentFor(targetFps: targetFps));
     // Optional log-based verification: write MAKO present diagnostics to a file.
     final diagnostics = Platform.environment['MANGAYOMI_MAKO_DIAGNOSTICS'];
     if (diagnostics != null && diagnostics.isNotEmpty) {
       environment['MAKO_PRESENT_DIAGNOSTICS'] = '1';
       environment['MAKO_PRESENT_DIAGNOSTICS_LOG'] = diagnostics;
     }
-    if (wid != null) {
-      AppLogger.log(
-        'External mpv: embedded in X11 child window 0x${wid.toRadixString(16)}',
-      );
-    }
-    final process = await Process.start(mpv, args, environment: environment);
+    AppLogger.log('MAKO: trying X11 child 0x${wid.toRadixString(16)}');
+    environment['MAKO_PRESENT_DIAGNOSTICS'] = '1';
+    final process = await Process.start(
+      mpv,
+      args,
+      environment: environment,
+      includeParentEnvironment: false,
+    );
     // Drain the pipes so a chatty mpv can never block on a full buffer.
-    unawaited(process.stdout.drain<void>().catchError((_) {}));
+    process.stdout
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .transform(const LineSplitter())
+        .listen(MakoHudGlitch.observe, onError: (Object _) {});
     unawaited(process.stderr.drain<void>().catchError((_) {}));
     final session = ExternalMpvSessionGlitch(process, ipcPath);
-    unawaited(_watchIpc(session, onPosition));
+    final ready = Completer<bool>();
+    unawaited(_watchIpc(session, onPosition, ready));
+    final started = await Future.any([
+      ready.future,
+      process.exitCode.then((_) => false),
+    ]).timeout(const Duration(seconds: 10), onTimeout: () => false);
+    if (!started) {
+      await session.close();
+      return null;
+    }
     return session;
   }
 
   static Future<void> _watchIpc(
     ExternalMpvSessionGlitch session,
     void Function(Duration position)? onPosition,
+    Completer<bool> ready,
   ) async {
     for (var attempt = 0; attempt < 50; attempt++) {
       try {
@@ -237,9 +270,8 @@ abstract final class ExternalMpvGlitch {
           0,
         );
         session.attachSocket(socket);
-        socket.write(
-          '{"command":["observe_property",1,"time-pos"]}\n',
-        );
+        socket.writeln('{"command":["observe_property",2,"vo-configured"]}');
+        socket.write('{"command":["observe_property",1,"time-pos"]}\n');
         socket
             .cast<List<int>>()
             .transform(utf8.decoder)
@@ -248,13 +280,20 @@ abstract final class ExternalMpvGlitch {
               (line) {
                 try {
                   final json = jsonDecode(line);
-                  if (json is Map &&
+                  if (!ready.isCompleted &&
+                      json is Map &&
+                      json['event'] == 'property-change' &&
+                      json['name'] == 'vo-configured' &&
+                      json['data'] == true) {
+                    ready.complete(true);
+                  }
+                  if (ready.isCompleted &&
+                      json is Map &&
                       json['event'] == 'property-change' &&
                       json['name'] == 'time-pos' &&
                       json['data'] is num) {
                     final position = Duration(
-                      milliseconds:
-                          ((json['data'] as num) * 1000).round(),
+                      milliseconds: ((json['data'] as num) * 1000).round(),
                     );
                     session.lastPosition = position;
                     onPosition?.call(position);

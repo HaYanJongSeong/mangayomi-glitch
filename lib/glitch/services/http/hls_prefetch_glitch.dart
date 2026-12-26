@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
+import 'package:mangayomi/glitch/services/http/hls_adaptive_glitch.dart';
 
 const hlsRequestTimeoutGlitch = Duration(seconds: 30);
 
@@ -29,6 +30,40 @@ http.AbortableRequest hlsUpstreamRequestGlitch(
   );
 }
 
+// Retry only before forwarding bytes. Never replay a partial segment or an access denial.
+Future<http.StreamedResponse> sendHlsGlitch(
+  http.Client client,
+  http.AbortableRequest request,
+) async {
+  http.StreamedResponse first;
+  try {
+    first = await client.send(request).timeout(hlsRequestTimeoutGlitch);
+  } on Exception {
+    if (request.method != 'GET') rethrow;
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    return client
+        .send(_hlsRetryRequestGlitch(request))
+        .timeout(hlsRequestTimeoutGlitch);
+  }
+  if (request.method != 'GET' ||
+      !const {502, 503, 504}.contains(first.statusCode) ||
+      first.headers.containsKey('retry-after')) {
+    return first;
+  }
+  await first.stream.listen(null).cancel();
+  await Future<void>.delayed(const Duration(milliseconds: 250));
+  return client
+      .send(_hlsRetryRequestGlitch(request))
+      .timeout(hlsRequestTimeoutGlitch);
+}
+
+http.AbortableRequest _hlsRetryRequestGlitch(http.AbortableRequest request) =>
+    http.AbortableRequest(
+      request.method,
+      request.url,
+      abortTrigger: request.abortTrigger,
+    )..headers.addAll(request.headers);
+
 class HlsPrefetchGlitch {
   HlsPrefetchGlitch(
     this.client, {
@@ -39,6 +74,7 @@ class HlsPrefetchGlitch {
     this.maxSegmentBytes = 8 * 1024 * 1024,
     this.store,
     this.diskBytes = 2 * 1024 * 1024 * 1024,
+    this.adaptive,
   });
 
   factory HlsPrefetchGlitch.disk(http.Client client) {
@@ -46,9 +82,13 @@ class HlsPrefetchGlitch {
     try {
       if (store.existsSync()) store.deleteSync(recursive: true);
     } on FileSystemException {
-      return HlsPrefetchGlitch(client);
+      return HlsPrefetchGlitch(client, adaptive: HlsAdaptiveGlitch());
     }
-    return HlsPrefetchGlitch(client, store: store);
+    return HlsPrefetchGlitch(
+      client,
+      store: store,
+      adaptive: HlsAdaptiveGlitch(),
+    );
   }
 
   final http.Client client;
@@ -59,11 +99,15 @@ class HlsPrefetchGlitch {
   final int maxSegmentBytes;
   final Directory? store;
   final int diskBytes;
+  final HlsAdaptiveGlitch? adaptive;
   final _sessions = <String, _HlsSession>{};
   final _entries = <String, _HlsEntry>{};
   static const _maxSessions = 32;
 
   int get _disk => _entries.values.fold(0, (sum, e) => sum + e.size);
+  double get _effectiveAheadSeconds =>
+      adaptive?.aheadSeconds ?? aheadSeconds;
+  int get _effectiveConcurrency => adaptive?.concurrency ?? concurrency;
 
   static ({List<Uri> segments, List<double> durations}) playlist(
     String body,
@@ -223,7 +267,8 @@ class HlsPrefetchGlitch {
     final steady =
         store != null && index >= state.cursor && index <= state.cursor + 2;
     state.cursor = index;
-    final last = index + state.window(index + 1, aheadSeconds, maxAhead);
+    final last =
+        index + state.window(index + 1, _effectiveAheadSeconds, maxAhead);
     for (final key
         in _entries.keys.where((k) => k.startsWith('$session:')).toList()) {
       final entry = _entries[key]!;
@@ -246,11 +291,11 @@ class HlsPrefetchGlitch {
       bytes += entry.received.length;
       disk += entry.size;
     }
-    if (active >= concurrency || bytes >= maxBytes) return;
+    if (active >= _effectiveConcurrency || bytes >= maxBytes) return;
     final start = state.cursor + 1;
     final limit = store != null
         ? state.segments.length
-        : (start + state.window(start, aheadSeconds, maxAhead)).clamp(
+        : (start + state.window(start, _effectiveAheadSeconds, maxAhead)).clamp(
             0,
             state.segments.length,
           );
@@ -263,7 +308,7 @@ class HlsPrefetchGlitch {
       }
       final entry = _start(session, i);
       if (!entry.done) active++;
-      if (active >= concurrency) return;
+      if (active >= _effectiveConcurrency) return;
     }
   }
 
@@ -312,6 +357,7 @@ class HlsPrefetchGlitch {
     final deadline = Timer(const Duration(seconds: 30), () {
       if (!entry.serving) entry.abort();
     });
+    final watch = Stopwatch()..start();
     try {
       final request = http.AbortableRequest(
         'GET',
@@ -328,9 +374,7 @@ class HlsPrefetchGlitch {
         }.contains(k.toLowerCase()),
       );
       request.headers['Accept-Encoding'] = 'identity';
-      final response = await client
-          .send(request)
-          .timeout(hlsRequestTimeoutGlitch);
+      final response = await sendHlsGlitch(client, request);
       if (response.statusCode != 200 ||
           (!entry.serving && (response.contentLength ?? 0) > maxSegmentBytes)) {
         await response.stream.listen(null).cancel();
@@ -361,8 +405,16 @@ class HlsPrefetchGlitch {
       entry.finish(failed: true);
     } finally {
       deadline.cancel();
+      final aborted = entry.aborted.isCompleted;
       if (!entry.aborted.isCompleted) entry.aborted.complete();
       await stream?.cancel();
+      if (adaptive != null && !entry.serving && !aborted) {
+        adaptive!.recordSample(
+          bytes: entry.totalReceived,
+          duration: watch.elapsed,
+          failed: entry.failed || !entry.done,
+        );
+      }
     }
   }
 }

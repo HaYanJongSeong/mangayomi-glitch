@@ -114,7 +114,7 @@ void main() {
     expect(tester.getRect(find.byType(DecoratedBox).last).right, 400 - 8);
   });
 
-  testWidgets('frame interpolation is two adaptive switches, built-in and MAKO', (
+  testWidgets('Linux defaults to MAKO only despite legacy interpolation', (
     tester,
   ) async {
     final dir = Directory.systemTemp.createTempSync('video_interp_tile');
@@ -132,6 +132,7 @@ void main() {
     final container = ProviderContainer();
     addTearDown(container.dispose);
     await tester.runAsync(() async {
+      await ExternalPlayerSettingsGlitch.load();
       await container.read(videoInterpolationAdaptiveProviderGlitch.future);
       await container.read(videoUpscaleModeProviderGlitch.future);
     });
@@ -144,42 +145,20 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Frame interpolation (adaptive)'), findsOneWidget);
-    expect(
-      find.text(
-        'Interpolates up to the display refresh · off when the source is already there · turns off under load',
-      ),
-      findsOneWidget,
-    );
+    expect(find.text('Frame interpolation (adaptive)'), findsNothing);
     expect(find.text('MAKO frame interpolation (adaptive)'), findsOneWidget);
     expect(find.text('Low'), findsNothing);
     expect(find.text('High'), findsNothing);
     final rows = tester
         .widgetList<ShioriSwitchRow>(find.byType(ShioriSwitchRow))
         .toList();
-    expect(rows.length, 2);
-    // The legacy Low value counts as on after the switch to adaptive.
-    expect(rows[0].value, isTrue);
-    expect(rows[1].value, isFalse);
+    expect(rows.single.value, isTrue);
     await tester.runAsync(() async {
-      await ExternalPlayerSettingsGlitch.set(true);
-      await container
-          .read(videoInterpolationAdaptiveProviderGlitch.notifier)
-          .set(false);
+      await ExternalPlayerSettingsGlitch.set(false);
+      await ExternalPlayerSettingsGlitch.load();
     });
     await tester.pumpAndSettle();
-    final updated = tester
-        .widgetList<ShioriSwitchRow>(find.byType(ShioriSwitchRow))
-        .toList();
-    expect(updated[0].value, isFalse);
-    expect(updated[1].value, isTrue);
-    expect(
-      File('${dir.path}/glitch_frame_interpolation_mode').readAsStringSync(),
-      'false',
-    );
-    expect(
-      File('${dir.path}/glitch_external_player_mode').readAsStringSync(),
-      'true',
-    );
+    expect(tester.widget<ShioriSwitchRow>(find.byType(ShioriSwitchRow)).value, isFalse);
+    expect(ExternalPlayerSettingsGlitch.useEmbeddedMpv, isFalse);
   });
 }

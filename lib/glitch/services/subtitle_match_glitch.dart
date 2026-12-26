@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:mangayomi/glitch/services/subtitle_preference_glitch.dart';
 import 'package:mangayomi/glitch/services/xbox_ai_glitch.dart';
 import 'package:mangayomi/services/fetch_subtitles.dart';
 import 'package:mangayomi/utils/log/logger.dart';
@@ -98,11 +99,17 @@ SubtitleQueryGlitch parseSubtitleQueryGlitch(String raw) {
       .replaceAll(RegExp(r'^[\-–—:·|/]+|[\-–—:·|/]+$'), '')
       .trim();
   if (text.isEmpty) text = raw.trim();
+  text = text
+      .replaceAll(RegExp(r'(?:^|\s)(?:한글|한국어)(?:자막)?(?=\s|$)'), ' ')
+      .replaceAll(RegExp(r'(?:^|\s)자막(?=\s|$)'), ' ')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  if (text.isEmpty) text = raw.trim();
   return SubtitleQueryGlitch(title: text, season: season, episode: episode);
 }
 
 String _normalizeTextGlitch(String input) =>
-    input.toLowerCase().replaceAll(RegExp(r'[\s\W_]+'), '');
+    input.toLowerCase().replaceAll(RegExp(r'[^\p{L}\p{N}\p{M}]+', unicode: true), '');
 
 class AnissiaTitleGlitch {
   const AnissiaTitleGlitch({
@@ -271,6 +278,84 @@ AniListTitleGlitch? pickAniListCandidateGlitch(
   return best;
 }
 
+String normalizeOpenSubtitlesLanguageGlitch(String raw) {
+  final value = raw.trim().toLowerCase();
+  if (value.isEmpty) return '';
+  if (value == 'kor' ||
+      value == 'ko' ||
+      value.startsWith('ko-') ||
+      value.startsWith('ko_') ||
+      value == 'korean' ||
+      value == '한국어' ||
+      value == '한글') {
+    return 'ko';
+  }
+  if (value == 'eng' || value == 'en' || value.startsWith('en-')) return 'en';
+  if (value == 'jpn' || value == 'ja' || value == 'japanese') return 'ja';
+  if (value == 'chi' || value == 'zho' || value == 'zh' || value == 'chinese') {
+    return 'zh';
+  }
+  return value;
+}
+
+bool isKoreanSubtitleFileGlitch(ImdbSubtitle file) =>
+    normalizeOpenSubtitlesLanguageGlitch(file.language ?? '') == 'ko' ||
+    normalizeOpenSubtitlesLanguageGlitch(file.displayLang ?? '') == 'ko' ||
+    subtitleLanguageFamilyGlitch(
+          [file.language, file.displayLang, file.name]
+              .whereType<String>()
+              .join(' '),
+        ) ==
+        'korean';
+
+/// Keeps Korean files first, then prefers full tracks over hearing-impaired
+/// or forced ones while preserving the original order inside a tier.
+List<ImdbSubtitle> rankKoreanSubtitleFilesGlitch(List<ImdbSubtitle> files) {
+  int score(ImdbSubtitle file) {
+    var value = 0;
+    if (isKoreanSubtitleFileGlitch(file)) value += 500;
+    final name = (file.name ?? '').toLowerCase();
+    if (file.isHearingImpaired || RegExp(r'\b(sdh|cc)\b').hasMatch(name)) {
+      value -= 30;
+    }
+    if (RegExp(r'\b(forced|signs?|songs?)\b').hasMatch(name)) value -= 50;
+    return value;
+  }
+
+  final indexed = files.indexed.toList();
+  indexed.sort((a, b) {
+    final byScore = score(b.$2).compareTo(score(a.$2));
+    return byScore != 0 ? byScore : a.$1.compareTo(b.$1);
+  });
+  return [for (final entry in indexed) entry.$2];
+}
+
+List<AnissiaTitleGlitch> rankAnissiaTitlesGlitch(
+  List<AnissiaTitleGlitch> titles,
+  String query,
+) {
+  final target = _normalizeTextGlitch(query);
+  if (target.isEmpty || titles.length < 2) return titles;
+  int score(AnissiaTitleGlitch title) {
+    final subject = _normalizeTextGlitch(title.subject);
+    final original = _normalizeTextGlitch(title.originalSubject);
+    var value = 0;
+    if (subject == target || original == target) value += 100;
+    if (subject.isNotEmpty && (subject.contains(target) || target.contains(subject))) value += 60;
+    if (original.isNotEmpty && (original.contains(target) || target.contains(original))) value += 40;
+    if (subject.isNotEmpty && (subject.startsWith(target) || target.startsWith(subject))) value += 20;
+    if ((title.captionCount) > 0) value += 1;
+    return value;
+  }
+
+  final indexed = titles.asMap().entries.toList();
+  indexed.sort((a, b) {
+    final byScore = score(b.value).compareTo(score(a.value));
+    return byScore != 0 ? byScore : a.key.compareTo(b.key);
+  });
+  return [for (final entry in indexed) entry.value];
+}
+
 List<ImdbSubtitle> parseOpenSubtitlesGlitch(Object? json) {
   if (json is! List) return const [];
   final out = <ImdbSubtitle>[];
@@ -280,17 +365,22 @@ List<ImdbSubtitle> parseOpenSubtitlesGlitch(Object? json) {
     final subtitleId = '${raw['IDSubtitle'] ?? ''}'.trim();
     final id = fileId.isNotEmpty ? fileId : subtitleId;
     if (id.isEmpty || id == '0') continue;
-    final lang = '${raw['SubLanguageID'] ?? ''}'.toLowerCase();
+    final lang = normalizeOpenSubtitlesLanguageGlitch(
+      '${raw['SubLanguageID'] ?? ''}',
+    );
     final format = '${raw['SubFormat'] ?? ''}'.toLowerCase();
     final name = '${raw['SubFileName'] ?? raw['MovieReleaseName'] ?? ''}'
         .trim();
+    final korean =
+        lang == 'ko' ||
+        subtitleLanguageFamilyGlitch(name) == 'korean';
     out.add(
       ImdbSubtitle(
         id: id,
         url: '$_openSubtitlesDownloadBase$id',
         format: format.isEmpty ? null : format,
-        displayLang: lang == 'kor' ? '한국어' : lang,
-        language: lang == 'kor' ? 'ko' : lang,
+        displayLang: korean ? '한국어' : lang,
+        language: korean ? 'ko' : lang,
         name: name.isEmpty ? raw['MovieReleaseName']?.toString() : name,
         isHearingImpaired:
             '${raw['SubHearingImpaired'] ?? ''}' == '1' ||
@@ -575,6 +665,11 @@ Future<List<ImdbTitle>> searchSubtitleTitlesGlitch(
   List<AnissiaTitleGlitch> anissia;
   try {
     anissia = await searchAnissiaTitlesGlitch(parts.title);
+    if (anissia.isEmpty && parts.title != query) {
+      // The catalogue often matches the raw string better than a cleaned
+      // title (or the other way round for bracketed release names).
+      anissia = await searchAnissiaTitlesGlitch(query);
+    }
   } catch (error) {
     AppLogger.log(
       'Subtitle titles (anissia) failed: $error',
@@ -586,7 +681,9 @@ Future<List<ImdbTitle>> searchSubtitleTitlesGlitch(
   final order = await xboxRankTextsGlitch(settings, query, [
     for (final title in anissia) '${title.subject} ${title.originalSubject}',
   ]);
-  final ranked = order == null ? anissia : [for (final i in order) anissia[i]];
+  final ranked = order == null
+      ? rankAnissiaTitlesGlitch(anissia, parts.title)
+      : [for (final i in order) anissia[i]];
   return [
     for (final title in ranked.take(8))
       _imdbTitleFromAnissiaGlitch(title, parts),
@@ -657,22 +754,37 @@ Future<List<ImdbSubtitle>?> _subtitlesForGlitch(
   required String rerankQuery,
   int? season,
   int? episode,
+  List<String> extraQueries = const [],
 }) async {
-  List<ImdbSubtitle> files;
-  try {
-    files = await searchOpenSubtitlesGlitch(
-      query: query,
-      season: season,
-      episode: episode,
-    );
-  } catch (error) {
+  final queries = <String>[
+    query,
+    ...extraQueries.where((q) => q.trim().isNotEmpty && q.trim() != query.trim()),
+  ];
+  List<ImdbSubtitle> files = const [];
+  Object? lastError;
+  for (final attempt in queries) {
+    try {
+      files = await searchOpenSubtitlesGlitch(
+        query: attempt,
+        season: season,
+        episode: episode,
+      );
+      lastError = null;
+      if (files.isNotEmpty) break;
+    } catch (error) {
+      lastError = error;
+      files = const [];
+    }
+  }
+  if (lastError != null && files.isEmpty) {
     AppLogger.log(
-      'Subtitle files (opensubtitles) failed: $error',
+      'Subtitle files (opensubtitles) failed: $lastError',
       logLevel: LogLevel.warning,
     );
     return null;
   }
   if (files.isEmpty) return files;
+  files = rankKoreanSubtitleFilesGlitch(files);
   final order = await xboxRankTextsGlitch(settings, rerankQuery, [
     for (final file in files)
       [
@@ -708,6 +820,10 @@ Future<List<ImdbSubtitle>?> fetchSubtitleFilesGlitch(
   if (ref == null) return null;
   final pick = await _resolveAniListGlitch(ref, settings);
   final query = pick?.displayTitle ?? ref.originalSubject;
+  final extraQueries = <String>[
+    if (ref.originalSubject.trim() != query.trim()) ref.originalSubject,
+    if (ref.subject.trim() != query.trim()) ref.subject,
+  ];
   return _subtitlesForGlitch(
     settings,
     query: query,
@@ -718,5 +834,6 @@ Future<List<ImdbSubtitle>?> fetchSubtitleFilesGlitch(
             .trim(),
     season: ref.season,
     episode: ref.episode,
+    extraQueries: extraQueries,
   );
 }

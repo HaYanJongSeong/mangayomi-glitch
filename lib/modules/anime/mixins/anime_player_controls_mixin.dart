@@ -1,6 +1,8 @@
 import 'package:mangayomi/glitch/providers/player_input_glitch.dart'; // GLITCH
+import 'package:mangayomi/glitch/services/watch_progress_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/modules/anime/utils/mobile_seek_shortcuts_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/modules/anime/utils/always_on_top_glitch.dart'; // GLITCH
+import 'package:mangayomi/repositories/chapter_repository.dart'; // GLITCH
 import 'dart:async';
 
 import 'package:flutter/gestures.dart';
@@ -51,6 +53,61 @@ mixin AnimePlayerControlsMixin<T extends riv.ConsumerStatefulWidget>
   VoidCallback get controlsOpenTvSettingsPanel;
 
   bool _playAfterOverlay = false;
+  WatchProgressCheckpointGlitch? _watchCheckpointGlitch;
+
+  @override
+  void initState() {
+    super.initState();
+    _recoverWatchProgressGlitch();
+    _watchCheckpointGlitch = WatchProgressCheckpointGlitch(
+      read: () {
+        final player = mpvBridgePlayer;
+        return (
+          position: player.state.position,
+          duration: player.state.duration,
+          playing: player.state.playing,
+        );
+      },
+      savePosition: (position, duration) => mpvStreamController
+          .setCurrentPosition(position, duration, save: true),
+      saveHistory: () => unawaited(mpvStreamController.setHistoryUpdate()),
+    )..start();
+  }
+
+  @override
+  void dispose() {
+    _watchCheckpointGlitch?.stop();
+    _watchCheckpointGlitch = null;
+    super.dispose();
+  }
+
+  /// Repair a damaged saved position/duration before the controller reads
+  /// it to seek on open. A crash can leave non-numeric values or a position
+  /// past the end, which used to throw or resume at the end of the video.
+  void _recoverWatchProgressGlitch() {
+    try {
+      final episode = mpvStreamController.episode;
+      final saved = episode.lastPageRead;
+      final sanitized = sanitizePlaybackPositionGlitch(
+        saved,
+        durationMs: episode.duration,
+        isRead: episode.isRead ?? false,
+      );
+      final duration = sanitizePlaybackDurationGlitch(episode.duration);
+      var changed = false;
+      if (sanitized != saved) {
+        episode.lastPageRead = sanitized;
+        changed = true;
+      }
+      if (duration != episode.duration) {
+        episode.duration = duration;
+        changed = true;
+      }
+      if (changed) {
+        unawaited(chapterRepository.save(episode).catchError((Object _) {}));
+      }
+    } catch (_) {}
+  }
 
   /// Pauses while the episode list or the share sheet is open
   /// ([closed] true once it has closed), and plays again only if it was playing.

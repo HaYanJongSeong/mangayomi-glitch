@@ -1,3 +1,4 @@
+import 'dart:io' show Platform;
 import 'dart:math' as math;
 
 import 'package:mangayomi/glitch/utils/locale_glitch.dart';
@@ -118,7 +119,8 @@ class VideoUpscaleTilesGlitch extends ConsumerWidget {
     return Column(
       children: [
         if (frameInterpolationAdaptiveSupportedGlitch()) ...[
-          const FrameInterpolationAdaptiveTileGlitch(),
+          if (!Platform.isLinux)
+            const FrameInterpolationAdaptiveTileGlitch(),
           const MakoFrameInterpolationTileGlitch(),
         ],
         if (sourceId case final id?)
@@ -188,13 +190,27 @@ class MakoFrameInterpolationTileGlitch extends StatelessWidget {
         title: ko
             ? 'MAKO 프레임 보간 (적응형)'
             : 'MAKO frame interpolation (adaptive)',
-        subtitle: ko
-            ? '외부 mpv(Vulkan) + MAKO 적응형 · 목표 디스플레이 주사율 · 원본이 더 빠르면 무동작 · 부하 자동 조절'
-            : 'External mpv (Vulkan) + adaptive MAKO · target display refresh · no-op when the source is faster · adapts under load',
+        subtitle: ExternalPlayerSettingsGlitch.engineActive
+            ? (ko
+                  ? 'Vulkan 엔진으로 모든 영상을 앱 안에서 재생합니다.'
+                  : 'All videos play in the app with the Vulkan engine.')
+            : defaultTargetPlatform == TargetPlatform.linux
+            ? (ko ? '기본값: MAKO 적응형 60fps · 비활성 시 원본 재생 · 변경 후 재시작' : 'MAKO adaptive 60 fps by default. Restart after changes.')
+            : ko
+            ? 'X11/XWayland에서 앱 안에 mpv(Vulkan) 표시 · 화면 주사율에 맞춰 조절 · Wayland 등 미지원 시 내장 재생'
+            : 'Embedded mpv (Vulkan) on X11/XWayland · targets display refresh · built-in playback on Wayland or when unavailable',
         value: value,
         onChanged: (value) async {
           try {
             await ExternalPlayerSettingsGlitch.set(value);
+            if (context.mounted && defaultTargetPlatform == TargetPlatform.linux) {
+              botToast(
+                ko
+                    ? 'MAKO 엔진 설정을 적용하려면 앱을 다시 시작하세요.'
+                    : 'Restart the app to apply the MAKO engine setting.',
+                second: 4,
+              );
+            }
           } catch (_) {
             if (context.mounted) toastSaveFailedGlitch(context);
           }

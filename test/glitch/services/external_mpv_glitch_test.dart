@@ -2,6 +2,37 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mangayomi/glitch/services/external_mpv_glitch.dart';
 
 void main() {
+  test('engine mode requires the complete AppRun contract', () {
+    const env = {
+      'FLUTTER_LINUX_RENDERER': 'vulkan',
+      'ENABLE_MAKO': '1',
+      'MANGAYOMI_MAKO_ENGINE': '1',
+    };
+    expect(ExternalPlayerSettingsGlitch.engineEnabled(env), isTrue);
+    for (final key in env.keys) {
+      expect(
+        ExternalPlayerSettingsGlitch.engineEnabled({...env}..remove(key)),
+        isFalse,
+      );
+      expect(
+        ExternalPlayerSettingsGlitch.engineEnabled({...env, key: '0'}),
+        isFalse,
+      );
+    }
+  });
+
+  test('changing saved MAKO never overrides engine ownership', () {
+    final setting = ExternalPlayerSettingsGlitch.mako;
+    final before = setting.value;
+    addTearDown(() => setting.value = before);
+    setting.value = true;
+    expect(
+      ExternalPlayerSettingsGlitch.useEmbeddedMpv,
+      isFalse,
+    );
+    setting.value = false;
+    expect(ExternalPlayerSettingsGlitch.useEmbeddedMpv, isFalse);
+  });
   test('MAKO environment is adaptive and targets the display refresh', () {
     final env = ExternalMpvGlitch.environmentFor(targetFps: 60);
     expect(env['ENABLE_MAKO'], '1');
@@ -19,14 +50,20 @@ void main() {
     expect(env['DISABLE_MAKO_SPATIAL_SCALING'], '1');
     // No fixed multiplier or tier: the adaptive scheduler picks it.
     expect(env.containsKey('MAKO_MULTIPLIER'), isFalse);
-    expect(env.containsKey('MAKO_ADAPTIVE_MAX_MULTIPLIER'), isFalse);
+    expect(env['MAKO_ADAPTIVE_AUTO_BASE_FPS_CAP'], '0');
+    expect(env['MAKO_ADAPTIVE_FRACTIONAL_REAL_FRAME_PRIORITY'], 'auto');
+    expect(env['MAKO_ADAPTIVE_MAX_MULTIPLIER'], '3');
+    expect(env['MAKO_ADAPTIVE_STABLE_CADENCE'], '1');
+    expect(env['MAKO_DYNAMIC_CADENCE_RECOVERY'], '1');
+    expect(env['MAKO_DYNAMIC_CADENCE_PROBE_INTERVAL_SECONDS'], '3');
+    expect(env['MAKO_BASE_FPS_CAP'], '0');
     expect(env.containsKey('DISABLE_MAKO'), isFalse);
   });
 
-  test('MAKO target fps follows the display refresh with a safe fallback', () {
+  test('MAKO target fps stays at 60 regardless of display refresh', () {
     expect(
       ExternalMpvGlitch.environmentFor(targetFps: 144)['MAKO_TARGET_FPS'],
-      '144',
+      '60',
     );
     expect(
       ExternalMpvGlitch.environmentFor(targetFps: 59.94)['MAKO_TARGET_FPS'],
@@ -53,6 +90,7 @@ void main() {
 
   test('arguments use Vulkan output, start time and stream headers', () {
     final args = ExternalMpvGlitch.argumentsFor(
+      wid: 42,
       url: 'https://example.test/video.m3u8',
       headers: {
         'User-Agent': 'TestAgent/1.0',
@@ -63,12 +101,9 @@ void main() {
       title: 'Mangayomi Glitch',
       ipcPath: '/tmp/test.sock',
     );
-    expect(args, contains('--vo=gpu'));
+    expect(args, contains('--vo=gpu-next'));
     expect(args, contains('--gpu-api=vulkan'));
-    expect(
-      args.any((a) => a.startsWith('--gpu-context=')),
-      isTrue,
-    );
+    expect(args.any((a) => a.startsWith('--gpu-context=')), isTrue);
     expect(args, contains('--start=12.500'));
     expect(args, contains('--user-agent=TestAgent/1.0'));
     expect(args, contains('--referrer=https://example.test/'));
@@ -78,7 +113,10 @@ void main() {
   });
 
   test('no start option at position zero', () {
-    final args = ExternalMpvGlitch.argumentsFor(url: 'file:///tmp/a.mp4');
+    final args = ExternalMpvGlitch.argumentsFor(
+      wid: 42,
+      url: 'file:///tmp/a.mp4',
+    );
     expect(args.any((a) => a.startsWith('--start=')), isFalse);
     expect(args.last, 'file:///tmp/a.mp4');
   });
@@ -90,13 +128,17 @@ void main() {
     );
     expect(args, contains('--wid=123456789'));
     expect(args, contains('--gpu-context=x11vk'));
-    expect(args, contains('--vo=gpu'));
+    expect(args, contains('--vo=gpu-next'));
     expect(args, contains('--gpu-api=vulkan'));
     expect(args.last, 'file:///tmp/a.mp4');
   });
 
-  test('the separate window keeps its own gpu context without --wid', () {
-    final args = ExternalMpvGlitch.argumentsFor(url: 'file:///tmp/a.mp4');
-    expect(args.any((a) => a.startsWith('--wid=')), isFalse);
+  test('reject root, invalid and oversized XIDs', () {
+    for (final id in [0, -1, 0x100000000]) {
+      expect(
+        () => ExternalMpvGlitch.argumentsFor(wid: id, url: 'video'),
+        throwsArgumentError,
+      );
+    }
   });
 }

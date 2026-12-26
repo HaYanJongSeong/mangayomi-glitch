@@ -5,7 +5,7 @@
 // Dart launches `mpv --wid=<xid> --gpu-api=vulkan --gpu-context=x11vk`, which
 // creates a Vulkan swapchain inside the Flutter window so MAKO frame
 // generation can attach to it. On native Wayland (or non-X11 builds) the
-// channel reports unavailable and the caller keeps the separate mpv window.
+// channel reports unavailable and the caller uses the built-in player.
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -13,10 +13,13 @@ import 'package:flutter/services.dart';
 abstract final class X11EmbedGlitch {
   static const MethodChannel channel = MethodChannel('glitch/x11_embed');
 
-  /// `MANGAYOMI_X11_EMBED=0` opts out even when GTK runs on X11.
-  static bool get _enabled => Platform.environment['MANGAYOMI_X11_EMBED'] != '0';
+  // A Vulkan engine owns presentation, even on XWayland. Never stack mpv.
+  static bool allowsEmbed(Map<String, String> env) =>
+      env['MANGAYOMI_X11_EMBED'] != '0' &&
+      env['FLUTTER_LINUX_RENDERER']?.toLowerCase() != 'vulkan';
 
-  static bool get _x11Candidate => Platform.isLinux && _enabled;
+  static bool get _x11Candidate =>
+      Platform.isLinux && allowsEmbed(Platform.environment);
 
   static int _px(double value, int min, int max) {
     final rounded = value.round();
@@ -27,7 +30,7 @@ abstract final class X11EmbedGlitch {
 
   /// True when the runner's GTK display is X11 and can hand out a child XID.
   static Future<bool> isAvailable() async {
-    if (!_x11Candidate || !_enabled) return false;
+    if (!_x11Candidate) return false;
     try {
       return await channel.invokeMethod<bool>('isAvailable') ?? false;
     } on MissingPluginException {
@@ -45,7 +48,7 @@ abstract final class X11EmbedGlitch {
     required double width,
     required double height,
   }) async {
-    if (!_x11Candidate || !_enabled) return null;
+    if (!_x11Candidate) return null;
     try {
       return await channel.invokeMethod<int>('show', <String, int>{
         'x': _px(x, 0, 32768),
@@ -67,7 +70,7 @@ abstract final class X11EmbedGlitch {
     required double width,
     required double height,
   }) async {
-    if (!_x11Candidate || !_enabled) return false;
+    if (!_x11Candidate) return false;
     try {
       return await channel.invokeMethod<bool>('updateRect', <String, int>{
             'x': _px(x, 0, 32768),

@@ -1,5 +1,69 @@
 part of '../../../services/http/hls_proxy.dart';
 
+// GLITCH: HLS playlist normalization for player compatibility.
+//
+// Older libmpv/ffmpeg builds (and some Android media stacks) choke on playlist
+// features that are cheap to resolve in the loopback proxy itself:
+// - UTF-8 BOM and CRLF line endings;
+// - `#EXT-X-DEFINE:NAME="...",VALUE="..."` and `QUERYPARAM="..."` variables
+//   referenced as `{$name}` inside URIs and attributes.
+//
+// Unknown variables are left untouched so the playlist still fails visibly
+// instead of requesting a broken URL.
+String normalizeHlsPlaylistGlitch(String body, {Uri? playlistUri}) {
+  var text = body;
+  if (text.startsWith('\uFEFF')) text = text.substring(1);
+  text = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+
+  final variables = <String, String>{};
+  final definePattern = RegExp(r'^#EXT-X-DEFINE:(.*)$');
+  for (final raw in text.split('\n')) {
+    final match = definePattern.firstMatch(raw.trim());
+    if (match == null) continue;
+    final attributes = parseHlsAttributeListGlitch(match.group(1)!);
+    final name = attributes['NAME']?.trim();
+    if (name == null || name.isEmpty) continue;
+    final value = attributes['VALUE'];
+    if (value != null) {
+      variables[name] = value;
+    } else {
+      final query = attributes['QUERYPARAM']?.trim();
+      if (query == null || query.isEmpty) continue;
+      final resolved = playlistUri?.queryParameters[query];
+      if (resolved != null) variables[name] = resolved;
+    }
+  }
+  if (variables.isEmpty) return text;
+
+  final placeholder = RegExp(r'\{\$([A-Za-z0-9_-]+)\}');
+  final lines = text.split('\n');
+  for (var index = 0; index < lines.length; index++) {
+    final line = lines[index];
+    if (line.trimLeft().startsWith('#EXT-X-DEFINE:')) continue;
+    lines[index] = line.replaceAllMapped(
+      placeholder,
+      (match) => variables[match.group(1)] ?? match.group(0)!,
+    );
+  }
+  return lines.join('\n');
+}
+
+/// Parses an HLS attribute list (`KEY="value",KEY2=value`) preserving quoted
+/// commas. Keys are normalised to upper case.
+Map<String, String> parseHlsAttributeListGlitch(String attributes) {
+  final result = <String, String>{};
+  final pattern = RegExp(r'([A-Za-z0-9-]+)=("[^"]*"|[^,]*)');
+  for (final match in pattern.allMatches(attributes)) {
+    final key = match.group(1)!;
+    var value = match.group(2)!.trim();
+    if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+      value = value.substring(1, value.length - 1);
+    }
+    result[key.toUpperCase()] = value;
+  }
+  return result;
+}
+
 typedef _PreparedPlaylistGlitch = ({
   int statusCode,
   Map<String, String> headers,
@@ -94,8 +158,11 @@ extension _HlsWarmGlitch on HlsProxyService {
     http.BaseResponse response,
     List<int> bytes,
   ) {
-    final body = utf8.decode(bytes, allowMalformed: true);
     final effectiveUri = response.request?.url ?? upstream;
+    final body = normalizeHlsPlaylistGlitch(
+      utf8.decode(bytes, allowMalformed: true),
+      playlistUri: effectiveUri,
+    );
     if (session.keyGlitch.key != null) {
       return _rewriteGlitch(token, response, body, effectiveUri);
     }

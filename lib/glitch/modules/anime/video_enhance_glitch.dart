@@ -2,6 +2,8 @@ import 'package:mangayomi/glitch/utils/locale_glitch.dart';
 import 'package:mangayomi/glitch/providers/video_enhance_glitch.dart';
 export 'package:mangayomi/glitch/providers/video_enhance_glitch.dart';
 
+import 'package:mangayomi/glitch/services/mako_hud_glitch.dart';
+
 import 'dart:async';
 import 'dart:io';
 
@@ -14,6 +16,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 // ignore: implementation_imports
 import 'package:media_kit_video/src/video_controller/android_video_controller/android_video_controller.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:mangayomi/glitch/services/external_mpv_glitch.dart';
 import 'package:mangayomi/glitch/utils/toast_glitch.dart';
 
 class VideoStatsGlitch {
@@ -25,6 +28,9 @@ class VideoStatsGlitch {
     required this.outputWidth,
     required this.outputHeight,
     required this.upscale,
+    this.makoStatus = '',
+    this.bufferSeconds,
+    this.frameDrops,
     required this.interpolation,
   });
 
@@ -37,6 +43,9 @@ class VideoStatsGlitch {
 
   final String upscale;
 
+  final String makoStatus;
+  final double? bufferSeconds;
+  final int? frameDrops;
   final String interpolation;
 
   static String _fps(double v) => v <= 0
@@ -56,14 +65,21 @@ class VideoStatsGlitch {
       '${ko ? '프레임' : 'fps'} $fps',
       '${ko ? '해상도' : 'size'} $size',
       '${ko ? '업스케일' : 'upscale'} ${upscale.isEmpty ? off : upscale}',
-      if (interpolation.isNotEmpty)
-        '${ko ? '보간' : 'interp'} $interpolation',
+      if (makoStatus.isNotEmpty) makoStatus,
+      if (bufferSeconds != null && bufferSeconds!.isFinite && bufferSeconds! >= 0)
+        "${ko ? '버퍼' : 'Buffer'} ${bufferSeconds!.toStringAsFixed(1)}${ko ? '초' : 's'}",
+      if (frameDrops != null && frameDrops! >= 0)
+        "${ko ? '플레이어 프레임 누락' : 'Player drops'} $frameDrops",
+      if (interpolation.isNotEmpty) '${ko ? '보간' : 'interp'} $interpolation',
     ];
   }
 }
 
 const frameDoublerLabelGlitch = '@glitchfi';
-String frameDoublerFilterGlitch(VideoPlatformGlitch platform, double targetFps) =>
+String frameDoublerFilterGlitch(
+  VideoPlatformGlitch platform,
+  double targetFps,
+) =>
     '$frameDoublerLabelGlitch:${frameInterpolationFilterGlitch(platform, targetFps)}';
 
 const frameDoublerWatchGlitch = Duration(seconds: 4);
@@ -465,7 +481,11 @@ class VideoEnhanceRuntimeGlitch {
     }
   }
 
+  bool _polling = false;
   Future<void> _poll() async {
+    if (_closed || _polling || _statsTimer == null) return;
+    final session = _statsTimer;
+    _polling = true;
     try {
       Future<double> number(String name) async =>
           double.tryParse(await _native.getProperty(name)) ?? 0;
@@ -506,7 +526,26 @@ class VideoEnhanceRuntimeGlitch {
       final surface = shaderUp || _onAndroid ? target : null;
       final ko = _ko;
       final inactive = ko ? ' (미적용)' : ' (inactive)';
+      final mako = await MakoHudGlitch.read(
+        ko: ko,
+        engine: ExternalPlayerSettingsGlitch.engineActive,
+        enabled: ExternalPlayerSettingsGlitch.mako.value,
+        paused: !player.state.playing,
+      );
+      Future<String?> optional(String key) async {
+        try {
+          return await _native.getProperty(key);
+        } catch (_) {
+          return null;
+        }
+      }
+      final cache = Platform.isLinux ? await optional('demuxer-cache-duration') : null;
+      final drops = Platform.isLinux ? await optional('frame-drop-count') : null;
+      if (_closed || session != _statsTimer) return;
       stats.value = VideoStatsGlitch(
+        bufferSeconds: double.tryParse(cache ?? ''),
+        frameDrops: int.tryParse(drops ?? ''),
+        makoStatus: mako,
         sourceFps: sourceFps,
         shownFps: presentedFps > 0
             ? presentedFps
@@ -534,7 +573,11 @@ class VideoEnhanceRuntimeGlitch {
             : '${_mode.title(ko)}$inactive',
         interpolation: mpvInterpolating ? (ko ? '적응형' : 'Adaptive') : '',
       );
-    } catch (_) {}
+    } catch (_) {
+      // Native properties can disappear during a media switch.
+    } finally {
+      _polling = false;
+    }
   }
 
   Future<Map<String, dynamic>> _status() async {
@@ -584,7 +627,11 @@ class VideoEnhanceRuntimeGlitch {
           unawaited(_warnInactiveUpscale(mode));
         }
       }
-      _mpvInterpolation = _wantedInterpolationAdaptive && !_onAndroid;
+      _mpvInterpolation =
+          !Platform.isLinux &&
+          _wantedInterpolationAdaptive &&
+          !_onAndroid &&
+          !ExternalPlayerSettingsGlitch.engineActive;
       unawaited(_syncDoubler());
       if (_mpvInterpolation) await _observeFps();
       await _applyShaders(mode);
@@ -821,9 +868,7 @@ class VideoEnhanceRuntimeGlitch {
       await _syncDoubler();
       if (_closed) return;
       botToast(
-        _ko
-            ? '프레임 보간을 껐습니다. 프레임 손실이 많습니다.'
-            : 'Frame interpolation was turned off: too many frames are dropping.',
+        _ko ? '프레임 보간을 껐습니다. 프레임 손실이 많습니다.' : 'Frame interpolation was turned off: too many frames are dropping.',
         second: 5,
       );
     } catch (_) {}

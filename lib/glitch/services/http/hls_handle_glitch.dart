@@ -110,9 +110,7 @@ extension HlsHandleGlitch on HlsProxyService {
         upstreamRequest.headers[HttpHeaders.rangeHeader] = range;
       }
 
-      final upstreamResponse = await _client
-          .send(upstreamRequest)
-          .timeout(hlsRequestTimeoutGlitch); // GLITCH
+      final upstreamResponse = await sendHlsGlitch(_client, upstreamRequest);
       final upstreamStreamGlitch = upstreamResponse.stream.timeout(
         hlsRequestTimeoutGlitch,
       ); // GLITCH

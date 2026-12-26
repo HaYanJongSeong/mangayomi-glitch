@@ -13,6 +13,8 @@ import 'package:mangayomi/glitch/modules/widgets/cast_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/services/cast/controller_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/modules/anime/utils/always_on_top_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/modules/anime/video_enhance_glitch.dart'; // GLITCH
+import 'package:mangayomi/glitch/modules/anime/utils/playback_recovery_controller_glitch.dart'; // GLITCH
+import 'package:mangayomi/glitch/utils/locale_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/modules/anime/video_enhance_tiles_glitch.dart'; // GLITCH
 import 'package:mangayomi/glitch/modules/anime/utils/subtitle_tracks_glitch.dart'; // GLITCH
 import 'dart:async';
@@ -74,6 +76,7 @@ import 'package:media_kit/generated/libmpv/bindings.dart' as generated;
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:mangayomi/modules/anime/utils/mpv_subtitle_options.dart';
 import 'package:mangayomi/modules/anime/widgets/video_filters_section.dart';
+part '../../../glitch/modules/anime/utils/anime_player_recovery_glitch.dart'; // GLITCH
 
 class AnimePlayerView extends riv.ConsumerStatefulWidget {
   final int episodeId;
@@ -360,8 +363,10 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
   @override
   ValueNotifier<VideoPrefs?> get selectedVideoPrefs => _video;
   @override
-  Future<void> openMediaFromTrackSelection(VideoPrefs prefs) =>
-      _openMedia(prefs);
+  Future<void> openMediaFromTrackSelection(VideoPrefs prefs) async {
+    _recoveryUserSelectionGlitch(prefs);
+    await _openMedia(prefs);
+  }
 
   @override
   Chapter get settingsEpisode => widget.episode;
@@ -384,6 +389,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
 
   bool _routeExitInProgress = false;
   bool _videoTextureVisible = true;
+  late final PlaybackRecoveryControllerGlitch _recoveryGlitch; // GLITCH
   // GLITCH
   late final CastControllerGlitch _castControllerGlitch;
   String get _castOwnerGlitch =>
@@ -701,6 +707,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
   @override
   void initState() {
     super.initState();
+    _initPlaybackRecoveryGlitch(); // GLITCH
     _castControllerGlitch = ref.read(castControllerProviderGlitch); // GLITCH
     _rememberVolume = ref.read(rememberPlayerVolumeStateProvider);
     // Kept for the next episode, whichever control changed it.
@@ -712,10 +719,10 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
       _player,
       configuration: VideoControllerConfiguration(
         hwdec: hwdecMode,
-        enableHardwareAcceleration: shouldUseHardwareAcceleratedVideoOutput(
-          userEnabled: enableHardwareAccel,
-          isWindows: Platform.isWindows,
-        ),
+        enableHardwareAcceleration: !ExternalPlayerSettingsGlitch.engineActive &&
+            shouldUseHardwareAcceleratedVideoOutput(
+              userEnabled: enableHardwareAccel, isWindows: Platform.isWindows,
+            ),
         vo: Platform.isAndroid
             ? useGpuNext
                   ? "gpu-next"
@@ -727,21 +734,8 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
     _displayGlitch = ExternalDisplayGlitch(_controller, _castControllerGlitch, useLibass, () => loadAndroidFont(externalGlitch: true), () => setState(() {}), widget.episode.id); // GLITCH
     _mediaRemoteGlitch = MediaRemoteGlitch.player(_player, title: widget.episode.name ?? '', series: widget.episode.manga.value?.name ?? ''); // GLITCH
     if (!widget.isTorrent) downloadAheadGlitch(context, widget.episode.id); // GLITCH
-    // Picture-in-Picture is still off, but the reason has changed.
-    //
-    // It was disabled because the second UIScene PiP creates re-entered
-    // didFinishLaunchingWithOptions and re-ran plugin registration, which
-    // segfaulted connectivity_plus. That cause is now gone: the app is on the
-    // UIScene lifecycle and registration happens once per engine in
-    // didInitializeImplicitFlutterEngine.
-    //
-    // What blocks it now is the media_kit fork. The old call was
-    // `_controller.enableAutoPictureInPicture()`, and that method no longer
-    // exists: the fork moved PiP onto `VideoController.pictureInPicture`, a
-    // PictureInPictureController with `isSupported()` and
-    // `start(handle:, videoSize:, autoEnter:)` taking a native libmpv handle.
-    // Re-enabling means porting to that API and testing on a device, so it is
-    // deliberately left for its own change. See closed #757.
+    // PiP stays off: the media_kit fork moved it to VideoController.pictureInPicture
+    // (PictureInPictureController with native handle API); porting is tracked in #757.
     // If player is being launched the first time,
     // use global "Use Fullscreen" setting.
     // Else (if user already watches an episode and just changes it),
@@ -789,6 +783,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
     _playerErrorSub = _player.stream.error.listen((error) { // GLITCH
       _displayGlitch.playbackError(error);
       reportPlaybackError(error);
+      unawaited(_handlePlaybackFailureGlitch(error));
     });
     _tracksSub = _player.stream.tracks.listen((_) {
       initializeDefaultSubtitleAndAudioTracks(); // GLITCH
@@ -846,6 +841,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
   }
 
   Future<void> _openMedia(VideoPrefs prefs, [Duration? position]) async {
+    _recoverySourceOpenedGlitch(prefs); // GLITCH
     initSubtitleAndAudio = true; // GLITCH
     subtitleStartupGlitch.opening = true; // GLITCH
     subtitleSyncGlitch.invalidate(); // GLITCH
@@ -862,7 +858,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
     if (!mounted || _routeExitInProgress) return;
 
     // GLITCH: external mpv (Vulkan + adaptive MAKO) when turned on in settings.
-    if (ExternalPlayerSettingsGlitch.mako.value &&
+    if ((ExternalPlayerSettingsGlitch.useEmbeddedMpv || _externalMpvGlitch.embedded) &&
         !widget.isTorrent &&
         await _externalMpvGlitch.openEpisode(
           resource: resource,
@@ -878,7 +874,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
       subtitleStartupGlitch.opening = false;
       return;
     }
-
+    if (!mounted || _routeExitInProgress) return; // GLITCH: embed startup may have awaited IPC
     await _player.open(
       playbackMedia(
         resource, // GLITCH

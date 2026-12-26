@@ -75,15 +75,10 @@ class _X11EmbedHostGlitchState extends State<X11EmbedHostGlitch> {
 ///
 /// On X11/XWayland the mpv output is embedded into a native child window of
 /// the Flutter window (see [X11EmbedGlitch] and the runner's
-/// `glitch/x11_embed` channel) so MAKO attaches inside the app window. On
-/// Wayland, or when the child window cannot be created, mpv opens its own
-/// window as before.
-///
-/// Returns false when the MAKO toggle is off or mpv is unavailable, so the
-/// caller falls back to the in-app player.
+/// `glitch/x11_embed` channel). Otherwise keep the built-in player.
 class ExternalMpvPlaybackGlitch {
   ExternalMpvSessionGlitch? _session;
-  int? _embedXid; // GLITCH: X11 child window hosting mpv (null = own window)
+  int? _embedXid; // GLITCH: X11 child window hosting mpv (null = inactive)
   Rect? _embedRect; // GLITCH: last rect sent for the embed area
 
   /// GLITCH: set by the player's host widget; returns the video surface rect
@@ -101,75 +96,49 @@ class ExternalMpvPlaybackGlitch {
     required void Function(Duration position) onExit,
     double? targetFps,
   }) async {
-    if (!ExternalPlayerSettingsGlitch.mako.value) return false;
     await close();
-    ExternalMpvSessionGlitch? session;
-    int? embedXid;
-    Rect? embedArea;
+    if (!ExternalPlayerSettingsGlitch.useEmbeddedMpv ||
+        !await X11EmbedGlitch.isAvailable()) {
+      return false;
+    }
+    final rect = embedRectProvider?.call();
+    if (rect == null || !rect.isFinite || rect.width < 1 || rect.height < 1) {
+      return false;
+    }
     try {
       final headersMap = await headers();
-      final rect = embedRectProvider?.call();
-      if (rect != null && rect.width >= 1 && rect.height >= 1) {
-        embedXid = await X11EmbedGlitch.show(
-          x: rect.left,
-          y: rect.top,
-          width: rect.width,
-          height: rect.height,
-        );
-        if (embedXid != null) embedArea = rect;
-      }
-      session = await ExternalMpvGlitch.launch(
+      final xid = await X11EmbedGlitch.show(
+        x: rect.left,
+        y: rect.top,
+        width: rect.width,
+        height: rect.height,
+      );
+      if (xid == null || xid <= 0) return false;
+      final session = await ExternalMpvGlitch.launch(
         url: resource,
         headers: headersMap,
         start: start,
         title: 'Mangayomi Glitch',
         targetFps: targetFps ?? displayRefreshRateGlitch(),
         onPosition: onPosition,
-        wid: embedXid,
+        wid: xid,
       );
-      if (session == null && embedXid != null) {
-        await X11EmbedGlitch.hide();
-        embedXid = null;
-        embedArea = null;
+      if (session == null) return false;
+      if (embedRectProvider == null) {
+        await session.close();
+        return false;
       }
+      _session = session;
+      _embedXid = xid;
+      _embedRect = rect;
+      unawaited(_watch(session, onExit));
+      return true;
     } catch (error) {
-      if (embedXid != null) {
-        await X11EmbedGlitch.hide();
-        embedXid = null;
-        embedArea = null;
-      }
-      botToast(
-        appKoGlitch
-            ? '외부 mpv를 실행하지 못했습니다: $error'
-            : 'Could not start external mpv: $error',
-        second: 5,
-      );
-    }
-    if (session == null) {
-      botToast(
-        appKoGlitch
-            ? 'mpv를 찾지 못해 앱 플레이어로 재생합니다.'
-            : 'mpv was not found; playing in the in-app player.',
-        second: 5,
-      );
+      debugPrint('MAKO embed failed: ${error.runtimeType}');
       return false;
+    } finally {
+      if (_session == null) await X11EmbedGlitch.hide();
     }
-    _session = session;
-    _embedXid = embedXid;
-    _embedRect = embedArea;
-    final areaEmbedded = embedXid != null;
-    botToast(
-      appKoGlitch
-          ? (areaEmbedded
-                ? '앱 창 안 mpv(MAKO 적응형)에서 재생합니다.'
-                : '외부 mpv(MAKO 적응형)에서 재생합니다.')
-          : (areaEmbedded
-                ? 'Playing in embedded mpv (adaptive MAKO).'
-                : 'Playing in external mpv (adaptive MAKO).'),
-      second: 3,
-    );
-    unawaited(_watch(session, onExit));
-    return true;
   }
 
   /// Moves/resizes the X11 embed area after a layout change (no-op when the

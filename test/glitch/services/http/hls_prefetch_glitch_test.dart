@@ -66,6 +66,29 @@ class _CountedUris extends ListBase<Uri> {
 
 void main() {
   test(
+    'HLS retries transient responses once without losing byte ranges',
+    () async {
+      for (final status in [503, 403, 404, 429, 502, 504]) {
+        var calls = 0;
+        final client = MockClient((r) async {
+          expect(r.headers['range'], 'bytes=512-');
+          calls++;
+          return http.Response('', calls == 1 ? status : 206);
+        });
+        final req = http.AbortableRequest(
+          'GET',
+          Uri.https('cdn.example', '/chunk.ts'),
+        )..headers['range'] = 'bytes=512-';
+        final response = await sendHlsGlitch(client, req);
+        final recoverable = status >= 500;
+        expect(calls, recoverable ? 2 : 1);
+        expect(response.statusCode, recoverable ? 206 : status);
+        await response.stream.drain<void>();
+        client.close();
+      }
+    },
+  );
+  test(
     'a full prefetch queue does not rescan a thousand cached segments',
     () async {
       final held = Completer<void>();
