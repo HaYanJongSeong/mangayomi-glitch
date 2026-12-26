@@ -1,0 +1,45 @@
+--- a/gtk3/fcitximcontext.cpp
++++ b/gtk3/fcitximcontext.cpp
+@@ -44,6 +44,7 @@
+     GtkIMContext parent;
+
+     GdkWindow *client_window;
++    GtkWidget *button_owner;
+     gulong button_press_signal;
+     bool has_rect;
+     GdkRectangle area;
+@@ -489,13 +490,17 @@
+     delete fcitxcontext->candidate_window;
+     fcitxcontext->candidate_window = nullptr;
+
+-    GtkWidget *oldwidget = nullptr;
+-    if (fcitxcontext->client_window) {
+-        gdk_window_get_user_data(fcitxcontext->client_window,
+-                                 (gpointer *)&oldwidget);
+-    }
+-
+-    g_clear_signal_handler(&fcitxcontext->button_press_signal, oldwidget);
++    GtkWidget *owner = fcitxcontext->button_owner;
++    if (owner) {
++        g_object_remove_weak_pointer(G_OBJECT(owner),
++            reinterpret_cast<gpointer *>(&fcitxcontext->button_owner));
++        fcitxcontext->button_owner = nullptr;
++        if (fcitxcontext->button_press_signal &&
++            g_signal_handler_is_connected(owner, fcitxcontext->button_press_signal)) {
++            g_signal_handler_disconnect(owner, fcitxcontext->button_press_signal);
++        }
++    }
++    fcitxcontext->button_press_signal = 0;
+     g_clear_object(&fcitxcontext->client_window);
+     if (!client_window) {
+         return;
+@@ -507,6 +512,9 @@
+     gdk_window_get_user_data(fcitxcontext->client_window, (gpointer *)&widget);
+     /* firefox needs GtkWidget instead of GtkWindow */
+     if (GTK_IS_WIDGET(widget)) {
++        fcitxcontext->button_owner = widget;
++        g_object_add_weak_pointer(G_OBJECT(widget),
++            reinterpret_cast<gpointer *>(&fcitxcontext->button_owner));
+         fcitxcontext->button_press_signal = g_signal_connect(
+             widget, "button-press-event",
+             G_CALLBACK(fcitx_im_context_button_press_event_cb), fcitxcontext);

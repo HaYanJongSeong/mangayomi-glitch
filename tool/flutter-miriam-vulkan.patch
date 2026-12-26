@@ -1,0 +1,428 @@
+diff --git a/engine/src/flutter/shell/common/animator.cc b/engine/src/flutter/shell/common/animator.cc
+index 8c2c45cd154..2fe4fc68c45 100644
+--- a/engine/src/flutter/shell/common/animator.cc
++++ b/engine/src/flutter/shell/common/animator.cc
+@@ -4,6 +4,9 @@
+
+ #include "flutter/shell/common/animator.h"
+
++#include <cstdlib>
++#include <cstring>
++
+ #include "flutter/common/constants.h"
+ #include "flutter/flow/frame_timings.h"
+ #include "flutter/fml/time/time_point.h"
+@@ -257,6 +260,34 @@ void Animator::DrawLastLayerTrees(
+ }
+
+ void Animator::RequestFrame(bool regenerate_layer_trees) {
++  // On Linux the external texture notification uses ScheduleFrame(false).
++  // Merge animation-only requests into that frame before acquiring a swapchain image.
++  static const bool follow_video = [] {
++    const char* mode = std::getenv("MANGAYOMI_FOLLOW_VIDEO");
++    return mode && std::strcmp(mode, "1") == 0;
++  }();
++  if (follow_video) {
++    const auto now = fml::TimePoint::Now();
++    if (!regenerate_layer_trees) {
++      texture_deadline_ = now + fml::TimeDelta::FromMilliseconds(55);
++      regenerate_layer_trees = deferred_ui_;
++      deferred_ui_ = false;
++    } else if (!frame_scheduled_ && now < texture_deadline_) {
++      deferred_ui_ = true;
++      if (!texture_watchdog_) {
++        texture_watchdog_ = true;
++        task_runners_.GetUITaskRunner()->PostDelayedTask(
++            [self = weak_factory_.GetWeakPtr()]() {
++              if (!self) return;
++              self->texture_watchdog_ = false;
++              if (self->deferred_ui_) self->RequestFrame(true);
++            }, texture_deadline_ - now);
++      }
++      return;
++    } else {
++      deferred_ui_ = false;
++    }
++  }
+   if (regenerate_layer_trees && !regenerate_layer_trees_) {
+     // This event will be closed by BeginFrame. BeginFrame will only be called
+     // if regenerating the layer trees. If a frame has been requested to update
+diff --git a/engine/src/flutter/shell/common/animator.h b/engine/src/flutter/shell/common/animator.h
+index f3007f783e4..50e72d7b351 100644
+--- a/engine/src/flutter/shell/common/animator.h
++++ b/engine/src/flutter/shell/common/animator.h
+@@ -129,6 +129,9 @@ class Animator final {
+   bool frame_scheduled_ = false;
+   std::deque<uint64_t> trace_flow_ids_;
+   bool has_rendered_ = false;
++  fml::TimePoint texture_deadline_;
++  bool deferred_ui_ = false;
++  bool texture_watchdog_ = false;
+
+   fml::TaskRunnerAffineWeakPtrFactory<Animator> weak_factory_;
+
+diff --git a/engine/src/flutter/shell/platform/embedder/embedder.h b/engine/src/flutter/shell/platform/embedder/embedder.h
+index 0c53cb51696..6edf190d5e5 100644
+--- a/engine/src/flutter/shell/platform/embedder/embedder.h
++++ b/engine/src/flutter/shell/platform/embedder/embedder.h
+@@ -989,6 +989,9 @@ typedef struct {
+   size_t width;
+   /// Physical height of the texture.
+   size_t height;
++  /// Optional Impeller upload instead of a VkImage: tightly packed RGBA8.
++  /// Valid until destruction_callback. Both dimensions must be supplied.
++  const uint8_t* rgba_pixels;
+ } FlutterVulkanExternalTexture;
+
+ /// Callback to provide an external texture for a given texture_id.
+diff --git a/engine/src/flutter/shell/platform/embedder/embedder_external_texture_vulkan.cc b/engine/src/flutter/shell/platform/embedder/embedder_external_texture_vulkan.cc
+index 5e93f3a571e..24b1366981c 100644
+--- a/engine/src/flutter/shell/platform/embedder/embedder_external_texture_vulkan.cc
++++ b/engine/src/flutter/shell/platform/embedder/embedder_external_texture_vulkan.cc
+@@ -11,6 +11,7 @@
+ #include "flutter/impeller/display_list/dl_image_impeller.h"      // nogncheck
+ #include "flutter/impeller/renderer/backend/vulkan/texture_vk.h"  // nogncheck
+ #include "flutter/impeller/renderer/backend/vulkan/yuv_conversion_library_vk.h"  // nogncheck
++#include "impeller/core/allocator.h"  // nogncheck
+ #include "impeller/core/texture_descriptor.h"    // nogncheck
+ #include "impeller/display_list/aiks_context.h"  // nogncheck
+ #include "impeller/renderer/context.h"           // nogncheck
+@@ -363,6 +364,12 @@ sk_sp<DlImage> EmbedderExternalTextureVulkan::ResolveTextureSkia(
+   }
+
+   FlutterVulkanExternalTexture* desc = texture_desc.get();
++  if (SAFE_ACCESS(desc, rgba_pixels, nullptr)) {
++    if (desc->destruction_callback) {
++      desc->destruction_callback(desc->user_data);
++    }
++    return nullptr;
++  }
+   size_t width = size.width();
+   size_t height = size.height();
+
+@@ -448,6 +455,29 @@ sk_sp<DlImage> EmbedderExternalTextureVulkan::ResolveTextureImpeller(
+   }
+
+   FlutterVulkanExternalTexture* desc = texture_desc.get();
++  if (auto* pixels = SAFE_ACCESS(desc, rgba_pixels, nullptr)) {
++    auto allocator = aiks_context->GetContext()->GetResourceAllocator();
++    const auto limit = allocator->GetMaxTextureSizeSupported();
++    std::shared_ptr<impeller::Texture> uploaded;
++    if (desc->width && desc->height && limit.width > 0 && limit.height > 0 &&
++        desc->width <= static_cast<size_t>(limit.width) &&
++        desc->height <= static_cast<size_t>(limit.height) &&
++        desc->width <= SIZE_MAX / 4 / desc->height) {
++      impeller::TextureDescriptor info;
++      info.storage_mode = impeller::StorageMode::kDevicePrivate;
++      info.format = impeller::PixelFormat::kR8G8B8A8UNormInt;
++      info.size = {static_cast<int>(desc->width), static_cast<int>(desc->height)};
++      uploaded = allocator->CreateTexture(info);
++      // TextureVK copies into a staging buffer before returning.
++      if (uploaded && !uploaded->SetContents(pixels, desc->width * desc->height * 4)) {
++        uploaded.reset();
++      }
++    }
++    if (desc->destruction_callback) {
++      desc->destruction_callback(desc->user_data);
++    }
++    return uploaded ? impeller::DlImageImpeller::Make(uploaded) : nullptr;
++  }
+   if (SAFE_ACCESS(desc, width, 0) == 0 || SAFE_ACCESS(desc, height, 0) == 0) {
+     if (STRUCT_HAS_MEMBER(desc, width)) {
+       desc->width = size.width();
+diff --git a/engine/src/flutter/shell/platform/linux/fl_engine.cc b/engine/src/flutter/shell/platform/linux/fl_engine.cc
+index 8ba7521060d..708418de7fa 100644
+--- a/engine/src/flutter/shell/platform/linux/fl_engine.cc
++++ b/engine/src/flutter/shell/platform/linux/fl_engine.cc
+@@ -672,7 +672,13 @@ static void fl_engine_init(FlEngine* self) {
+     g_warning("Failed get get engine function pointers");
+   }
+
+-  self->opengl_manager = fl_opengl_manager_new();
++  // Vulkan uses its own swapchain; avoid loading a second EGL driver.
++#ifdef FLUTTER_LINUX_ENABLE_VULKAN
++  if (g_strcmp0(g_getenv("FLUTTER_LINUX_RENDERER"), "vulkan") != 0)
++#endif
++  {
++    self->opengl_manager = fl_opengl_manager_new();
++  }
+
+   self->display_monitor =
+       fl_display_monitor_new(self, gdk_display_get_default());
+@@ -784,6 +790,38 @@ FlDisplayMonitor* fl_engine_get_display_monitor(FlEngine* self) {
+ }
+
+ #ifdef FLUTTER_LINUX_ENABLE_VULKAN
++static bool fl_engine_vulkan_external_texture(void* user_data,
++                                              int64_t id,
++                                              size_t width,
++                                              size_t height,
++                                              FlutterVulkanExternalTexture* out) {
++  auto* self = static_cast<FlEngine*>(user_data);
++  if (!self->texture_registrar || width > UINT32_MAX || height > UINT32_MAX ||
++      out->struct_size < sizeof(*out)) {
++    return false;
++  }
++  g_autoptr(FlTexture) texture =
++      fl_texture_registrar_ref_texture(self->texture_registrar, id);
++  if (!texture || !FL_IS_PIXEL_BUFFER_TEXTURE(texture)) {
++    return false;
++  }
++  auto* pixel = FL_PIXEL_BUFFER_TEXTURE(texture);
++  auto copy = FL_PIXEL_BUFFER_TEXTURE_GET_CLASS(pixel)->copy_pixels;
++  uint32_t w = static_cast<uint32_t>(width);
++  uint32_t h = static_cast<uint32_t>(height);
++  const uint8_t* data = nullptr;
++  g_autoptr(GError) error = nullptr;
++  if (!copy || !copy(pixel, &data, &w, &h, &error) || !data || !w || !h) {
++    return false;
++  }
++  out->width = w;
++  out->height = h;
++  out->rgba_pixels = data;
++  out->user_data = g_steal_pointer(&texture);
++  out->destruction_callback = g_object_unref;
++  return true;
++}
++
+ static void* fl_engine_vulkan_get_instance_proc_address(
+     void* user_data,
+     FlutterVulkanInstanceHandle instance,
+@@ -886,7 +924,8 @@ gboolean fl_engine_start(FlEngine* self, GError** error) {
+       config.vulkan.get_next_image_callback =
+           fl_engine_vulkan_get_next_image;
+       config.vulkan.present_image_callback = fl_engine_vulkan_present_image;
+-      config.vulkan.external_texture_frame_callback = nullptr;
++      config.vulkan.external_texture_frame_callback =
++          fl_engine_vulkan_external_texture;
+       break;
+     }
+ #endif  // FLUTTER_LINUX_ENABLE_VULKAN
+diff --git a/engine/src/flutter/shell/platform/linux/fl_task_runner.cc b/engine/src/flutter/shell/platform/linux/fl_task_runner.cc
+index 66b6b2f95ad..cc5419656b7 100644
+--- a/engine/src/flutter/shell/platform/linux/fl_task_runner.cc
++++ b/engine/src/flutter/shell/platform/linux/fl_task_runner.cc
+@@ -73,12 +73,19 @@ static void fl_task_runner_tasks_did_change_locked(FlTaskRunner* self);
+ // Invoked from a timeout source. Removes and executes expired tasks
+ // and reschedules timeout if needed.
+ static gboolean fl_task_runner_on_expired_timeout(gpointer data) {
+-  FlTaskRunner* self = FL_TASK_RUNNER(data);
++  // A timeout may already be dispatching while another thread reschedules.
++  g_autoptr(FlTaskRunner) self = FL_TASK_RUNNER(
++      g_weak_ref_get(static_cast<GWeakRef*>(data)));
++  if (self == nullptr) {
++    return G_SOURCE_REMOVE;
++  }
+
+   g_autoptr(GMutexLocker) locker = g_mutex_locker_new(&self->mutex);
+   (void)locker;  // unused variable
+
+-  g_object_ref(self);
++  if (self->timeout_source_id != g_source_get_id(g_main_current_source())) {
++    return G_SOURCE_REMOVE;
++  }
+
+   self->timeout_source_id = 0;
+   fl_task_runner_process_expired_tasks_locked(self);
+@@ -86,7 +93,6 @@ static gboolean fl_task_runner_on_expired_timeout(gpointer data) {
+   // reschedule timeout
+   fl_task_runner_tasks_did_change_locked(self);
+
+-  g_object_unref(self);
+
+   return G_SOURCE_REMOVE;
+ }
+@@ -114,9 +120,15 @@ static void fl_task_runner_tasks_did_change_locked(FlTaskRunner* self) {
+   gint64 min_time = fl_task_runner_next_task_expiration_time_locked(self);
+   if (min_time != G_MAXINT64) {
+     gint64 remaining = MAX(min_time - g_get_monotonic_time(), 0);
+-    self->timeout_source_id =
+-        g_timeout_add(remaining / kMillisecondsPerMicrosecond + 1,
+-                      fl_task_runner_on_expired_timeout, self);
++    auto* weak = g_new0(GWeakRef, 1);
++    g_weak_ref_init(weak, G_OBJECT(self));
++    self->timeout_source_id = g_timeout_add_full(
++        G_PRIORITY_DEFAULT, remaining / kMillisecondsPerMicrosecond + 1,
++        fl_task_runner_on_expired_timeout, weak, [](gpointer data) {
++          auto* ref = static_cast<GWeakRef*>(data);
++          g_weak_ref_clear(ref);
++          g_free(ref);
++        });
+   }
+ }
+
+diff --git a/engine/src/flutter/shell/platform/linux/fl_texture_registrar.cc b/engine/src/flutter/shell/platform/linux/fl_texture_registrar.cc
+index 602b5defc22..81880aa48f5 100644
+--- a/engine/src/flutter/shell/platform/linux/fl_texture_registrar.cc
++++ b/engine/src/flutter/shell/platform/linux/fl_texture_registrar.cc
+@@ -82,6 +82,11 @@ static gboolean register_texture(FlTextureRegistrar* registrar,
+       return FALSE;
+     }
+
++    // A GL name cannot be sampled by Vulkan. Let producers fall back to RGBA.
++    if (FL_IS_TEXTURE_GL(texture) && fl_engine_get_renderer_type(engine) == kVulkan) {
++      return FALSE;
++    }
++
+     // We ideally would use numeric IDs, but for backwards compatibility with
+     // existing code use the address of the texture. Once all code uses
+     // fl_texture_get_id we can re-enable this method. See
+@@ -104,6 +109,15 @@ static gboolean register_texture(FlTextureRegistrar* registrar,
+   }
+ }
+
++FlTexture* fl_texture_registrar_ref_texture(FlTextureRegistrar* registrar,
++                                            int64_t texture_id) {
++  FlTextureRegistrarImpl* self = FL_TEXTURE_REGISTRAR_IMPL(registrar);
++  g_autoptr(GMutexLocker) lock = g_mutex_locker_new(&self->textures_mutex);
++  auto* texture = static_cast<FlTexture*>(
++      g_hash_table_lookup(self->textures, GINT_TO_POINTER(texture_id)));
++  return texture ? FL_TEXTURE(g_object_ref(texture)) : nullptr;
++}
++
+ static FlTexture* lookup_texture(FlTextureRegistrar* registrar,
+                                  int64_t texture_id) {
+   FlTextureRegistrarImpl* self = FL_TEXTURE_REGISTRAR_IMPL(registrar);
+diff --git a/engine/src/flutter/shell/platform/linux/fl_texture_registrar_private.h b/engine/src/flutter/shell/platform/linux/fl_texture_registrar_private.h
+index 0ebbf48df43..0f5a99673a3 100644
+--- a/engine/src/flutter/shell/platform/linux/fl_texture_registrar_private.h
++++ b/engine/src/flutter/shell/platform/linux/fl_texture_registrar_private.h
+@@ -41,6 +41,10 @@ FlTexture* fl_texture_registrar_lookup_texture(FlTextureRegistrar* registrar,
+  */
+ void fl_texture_registrar_shutdown(FlTextureRegistrar* registrar);
+
++// Returns a strong reference acquired under the registry lock.
++FlTexture* fl_texture_registrar_ref_texture(FlTextureRegistrar* registrar,
++                                            int64_t texture_id);
++
+ G_END_DECLS
+
+ #endif  // FLUTTER_SHELL_PLATFORM_LINUX_FL_TEXTURE_REGISTRAR_PRIVATE_H_
+diff --git a/engine/src/flutter/shell/platform/linux/fl_view.cc b/engine/src/flutter/shell/platform/linux/fl_view.cc
+index 2b12c010cb1..16593573187 100644
+--- a/engine/src/flutter/shell/platform/linux/fl_view.cc
++++ b/engine/src/flutter/shell/platform/linux/fl_view.cc
+@@ -574,9 +574,11 @@ static void fl_view_dispose(GObject* object) {
+       fl_text_input_handler_set_widget(text_input_handler, nullptr);
+     }
+
+-    // Release the view ID from the engine.
+-    fl_engine_remove_view(self->engine, self->view_id, nullptr, nullptr,
+-                          nullptr);
++    // The engine owns the implicit view until shutdown.
++    if (self->view_id != flutter::kFlutterImplicitViewId && self->view_id >= 0) {
++      fl_engine_remove_view(self->engine, self->view_id, nullptr, nullptr,
++                            nullptr);
++    }
+   }
+
+   g_clear_object(&self->renderer);
+@@ -682,9 +684,12 @@ static void fl_view_class_init(FlViewClass* klass) {
+ // Engine related construction.
+ static void setup_engine(FlView* self) {
+   self->view_accessible = fl_view_accessible_new(self->engine, self->view_id);
+-  fl_socket_accessible_embed(
+-      FL_SOCKET_ACCESSIBLE(gtk_widget_get_accessible(GTK_WIDGET(self))),
+-      atk_plug_get_id(ATK_PLUG(self->view_accessible)));
++  g_autofree gchar* plug_id = atk_plug_get_id(ATK_PLUG(self->view_accessible));
++  if (plug_id != nullptr) {
++    fl_socket_accessible_embed(
++        FL_SOCKET_ACCESSIBLE(gtk_widget_get_accessible(GTK_WIDGET(self))),
++        plug_id);
++  }
+
+   self->pointer_manager = fl_pointer_manager_new(self->view_id, self->engine);
+
+diff --git a/engine/src/flutter/shell/platform/linux/fl_vulkan_manager.cc b/engine/src/flutter/shell/platform/linux/fl_vulkan_manager.cc
+index 831bd4db00d..6a5a0c2ee7a 100644
+--- a/engine/src/flutter/shell/platform/linux/fl_vulkan_manager.cc
++++ b/engine/src/flutter/shell/platform/linux/fl_vulkan_manager.cc
+@@ -375,8 +375,9 @@ static gboolean fl_vk_create_surface(FlVulkanManager* self,
+   return TRUE;
+ }
+
+-static gboolean device_supports_swapchain(FlVulkanManager* self,
+-                                          VkPhysicalDevice device) {
++static gboolean device_supports_extension(FlVulkanManager* self,
++                                           VkPhysicalDevice device,
++                                           const char* name) {
+   uint32_t extension_count = 0;
+   if (self->vkEnumerateDeviceExtensionProperties(
+           device, nullptr, &extension_count, nullptr) != VK_SUCCESS ||
+@@ -389,8 +390,7 @@ static gboolean device_supports_swapchain(FlVulkanManager* self,
+   if (self->vkEnumerateDeviceExtensionProperties(
+           device, nullptr, &extension_count, properties) == VK_SUCCESS) {
+     for (uint32_t i = 0; i < extension_count; i++) {
+-      if (g_strcmp0(properties[i].extensionName,
+-                    VK_KHR_SWAPCHAIN_EXTENSION_NAME) == 0) {
++      if (g_strcmp0(properties[i].extensionName, name) == 0) {
+         found = TRUE;
+         break;
+       }
+@@ -414,7 +414,8 @@ static gboolean pick_physical_device(FlVulkanManager* self, GError** error) {
+   if (self->vkEnumeratePhysicalDevices(self->instance, &device_count,
+                                        devices) == VK_SUCCESS) {
+     for (uint32_t i = 0; i < device_count && !picked; i++) {
+-      if (!device_supports_swapchain(self, devices[i])) {
++      if (!device_supports_extension(self, devices[i],
++                                     VK_KHR_SWAPCHAIN_EXTENSION_NAME)) {
+         continue;
+       }
+       uint32_t family_count = 0;
+@@ -475,6 +476,32 @@ static gboolean fl_vk_create_device(FlVulkanManager* self, GError** error) {
+
+   VkDeviceCreateInfo device_info = {};
+   device_info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
++  // Present layers may share images and timeline semaphores across devices.
++  // Keep both capabilities optional for drivers with only basic WSI support.
++  const char* optional_extensions[] = {VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
++                                       VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME};
++  for (const char* extension : optional_extensions) {
++    if (device_supports_extension(self, self->physical_device, extension)) {
++      self->device_extensions[self->device_extension_count++] = extension;
++    }
++  }
++  VkPhysicalDeviceTimelineSemaphoreFeatures timeline = {};
++  timeline.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
++  auto get_features = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
++      self->get_instance_proc_addr(self->instance, "vkGetPhysicalDeviceFeatures2"));
++  if (get_features && device_supports_extension(
++                          self, self->physical_device,
++                          VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME)) {
++    VkPhysicalDeviceFeatures2 features = {};
++    features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
++    features.pNext = &timeline;
++    get_features(self->physical_device, &features);
++    if (timeline.timelineSemaphore) {
++      self->device_extensions[self->device_extension_count++] =
++          VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME;
++      device_info.pNext = &timeline;
++    }
++  }
+   device_info.queueCreateInfoCount = 1;
+   device_info.pQueueCreateInfos = &queue_info;
+   device_info.enabledExtensionCount = self->device_extension_count;
+@@ -624,6 +651,12 @@ static gboolean recreate_swapchain(FlVulkanManager* self,
+   }
+
+   uint32_t image_count = capabilities.minImageCount + 1;
++  // Reserve one source and two generated frames plus the display image.
++  if (g_strcmp0(g_getenv("MANGAYOMI_MAKO_ENGINE"), "1") == 0 &&
++      g_strcmp0(g_getenv("MAKO_SWAPCHAIN_IMAGE_COUNT_COMPATIBILITY"), "1") == 0 &&
++      image_count < 4) {
++    image_count = 4;
++  }
+   if (capabilities.maxImageCount > 0 &&
+       image_count > capabilities.maxImageCount) {
+     image_count = capabilities.maxImageCount;
+@@ -658,6 +691,10 @@ static gboolean recreate_swapchain(FlVulkanManager* self,
+   swapchain_info.imageExtent = extent;
+   swapchain_info.imageArrayLayers = 1;
+   swapchain_info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
++  // Allow present layers to copy frames on surfaces that support it.
++  swapchain_info.imageUsage |= capabilities.supportedUsageFlags &
++                               (VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
++                                VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+   swapchain_info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+   swapchain_info.preTransform = capabilities.currentTransform;
+   swapchain_info.compositeAlpha = composite_alpha;

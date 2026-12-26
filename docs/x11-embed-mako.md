@@ -7,7 +7,7 @@ Flutter 3.50.4 on Linux renders with Impeller OpenGL ES / Skia (see
 `docs/linux-vulkan-rendering.md`); the app never creates a Vulkan instance, so
 Vulkan implicit layers (MAKO Renderer, lsfg-vk) cannot attach. The adaptive
 MAKO switch therefore hands playback to an external `mpv --vo=gpu
---gpu-api=vulkan`, which opens its own window. On X11/XWayland we can instead
+--gpu-api=vulkan` only on X11/XWayland, where we
 embed that mpv output into a child window of the Flutter window: the app runs
 with `GDK_BACKEND=x11`, asks the GTK runner for an X11 child window placed over
 the video surface, and launches mpv with
@@ -46,22 +46,24 @@ Vulkan swapchain inside that child window and MAKO's layer hooks it.
   (`MissingPluginException`, `PlatformException`) fall back to
   null/false/no-op. `MANGAYOMI_X11_EMBED=0` disables it.
 * `lib/glitch/services/external_mpv_glitch.dart`:
-  * `argumentsFor(..., int? wid)`: adds `--wid=<wid>` and forces
+  * `argumentsFor(..., required int wid)`: adds `--wid=<wid>` and forces
     `--gpu-context=x11vk` (mpv's `--wid` is X11/Windows only). The adaptive
     MAKO environment (`environmentFor`) is unchanged: `ENABLE_MAKO=1`,
     `MAKO_ENV=1`, `MAKO_FRAME_GENERATION_*`, `MAKO_ADAPTIVE=1`,
     `MAKO_TARGET_FPS=<display Hz>` etc.
-  * `launch(..., int? wid)`: passes `wid` through and logs
-    `External mpv: embedded in X11 child window 0x…`. If
+  * `launch(..., required int wid)`: passes `wid` through and logs
+    `MAKO: trying X11 child 0x…`. If
     `MANGAYOMI_MAKO_DIAGNOSTICS=<path>` is set, adds
     `MAKO_PRESENT_DIAGNOSTICS=1` and `MAKO_PRESENT_DIAGNOSTICS_LOG=<path>` to
     mpv's environment for log-based verification.
 * `lib/glitch/modules/anime/utils/external_mpv_playback_glitch.dart`:
-  * `openEpisode(..., Rect? Function()? embedRect)`: if a video-surface rect is
+  * `openEpisode(...)`: if a video-surface rect is
     available and `X11EmbedGlitch.show(rect)` returns an XID, mpv is launched
     with that `wid`. If mpv is missing or launch throws, the area is hidden and
-    playback falls back to the in-app player (or the separate mpv window when
-    the area is unavailable, e.g. native Wayland).
+    playback falls back to the in-app player. Native Wayland, invalid XIDs,
+    and `FLUTTER_LINUX_RENDERER=vulkan` bypass mpv. Startup requires IPC
+    `vo-configured=true` within 10 seconds. This confirms video output, not
+    MAKO layer activation.
   * `updateEmbedRect(Rect?)` follows window/orientation/docked-layout changes
     (rounded rect, only sent when changed); `close()` / process exit kills mpv
     and hides the area.
@@ -112,10 +114,7 @@ test with the app.
 
 ## Launch / test (user runs)
 
-The installed AppImage does not contain the embed code yet (it still only
-starts the separate mpv window); the command below is useful for checking the
-X11 IME workaround and the existing external-mpv fallback before a rebuilt
-bundle is installed. The embedded path itself needs a rebuilt app.
+Use a rebuilt bundle to verify X11 embedding and IME.
 
 ```sh
 GDK_BACKEND=x11 GTK_IM_MODULE=xim XMODIFIERS=@im=fcitx \
@@ -135,13 +134,13 @@ Then enable Glitch › Upscale › Anime › **MAKO frame interpolation (adaptiv
 and play a non-torrent episode. Check:
 
 * video plays inside the app window (no separate mpv window);
-* app log: `External mpv: embedded in X11 child window 0x…`;
+* app log: `MAKO: trying X11 child 0x…`;
 * `/tmp/mako-x11.log`: `origin=xlib`, `swapchain-create-observed` with the
   video-area size, `fg-model selected`, `adaptive-plan` with `target_fps`, and
   `generated_presented`/sequence stepping (2× on a 60 Hz source at 60 Hz
   target, subject to present-mode pacing);
 * window resize, fullscreen, docked settings panel, close/back, and the
-  separate-window fallback when `MANGAYOMI_X11_EMBED=0` or on Wayland.
+  built-in fallback when `MANGAYOMI_X11_EMBED=0` or on Wayland.
 
 ## Korean / CJK input under X11 (IME impact and workaround)
 

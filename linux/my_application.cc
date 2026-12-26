@@ -323,6 +323,12 @@ static void my_application_activate(GApplication* application) {
   fl_dart_project_set_dart_entrypoint_arguments(project, self->dart_entrypoint_arguments);
 
   FlView* view = fl_view_new(project);
+  // Keep the engine alive through widget destruction. Release our reference
+  // at window finalization; forcing dispose invalidates live plugin clients.
+  if (g_strcmp0(g_getenv("MANGAYOMI_MAKO_ENGINE"), "1") == 0) {
+    g_object_set_data_full(G_OBJECT(window), "glitch-engine-lifetime",
+                           g_object_ref(fl_view_get_engine(view)), g_object_unref);
+  }
   gtk_widget_show(GTK_WIDGET(view));
   gtk_container_add(GTK_CONTAINER(overlay), GTK_WIDGET(view));
 

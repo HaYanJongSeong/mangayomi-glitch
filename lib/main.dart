@@ -147,10 +147,25 @@ void main(List<String> args) async {
       // Detect Android TV / leanback so the UI can branch on form factor.
       // No-op on other platforms. See #729.
       await initIsTv();
-      await SourceCategoryCatalogGlitch.load(); // GLITCH
-      await DuoGlitch.load(); // GLITCH
+      // GLITCH: independent asset/file settings. Read them together — and
+      // let them overlap the DB open below — instead of one platform-channel
+      // round trip at a time before the first frame.
+      Object? glitchSettingsError;
+      StackTrace? glitchSettingsStack;
+      final glitchSettingsLoaded = Future.wait([
+        SourceCategoryCatalogGlitch.load(), // GLITCH
+        DuoGlitch.load(), // GLITCH
+        ChromeOptionGlitch.load(), // GLITCH
+        ExtensionReadingGlitch.load(), // GLITCH
+        SourceExitGlitch.load(), // GLITCH
+      ]).then<void>(
+        (_) {},
+        onError: (Object error, StackTrace stack) {
+          glitchSettingsError = error;
+          glitchSettingsStack = stack;
+        },
+      );
       unawaited(AlwaysShowBarsGlitch.load()); // GLITCH
-      await ChromeOptionGlitch.load(); // GLITCH
       // Expensive worker isolates start lazily on first use instead of delaying
       // the first frame.
       if (!isMobile) {
@@ -190,8 +205,10 @@ void main(List<String> args) async {
       // The background work notification's buttons reach the app through
       // this port.
       if (Platform.isAndroid) FlutterForegroundTask.initCommunicationPort();
-      await ExtensionReadingGlitch.load(); // GLITCH
-      await SourceExitGlitch.load(); // GLITCH
+      await glitchSettingsLoaded;
+      if (glitchSettingsError != null) {
+        Error.throwWithStackTrace(glitchSettingsError!, glitchSettingsStack!);
+      }
       runApp(
         startupError != null
             ? _StartupErrorApp(error: startupError.toString())
@@ -330,6 +347,8 @@ class _MyAppState extends ConsumerState<MyApp>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     if (!isMobile) windowManager.addListener(this);
+    // Keep the GTK view and Dart callbacks alive through onWindowClose.
+    if (Platform.isLinux) unawaited(windowManager.setPreventClose(true));
     initializeDateFormatting();
     ref.listenManual(
       secureScreenOnProvider,
@@ -625,8 +644,16 @@ class _MyAppState extends ConsumerState<MyApp>
   @override
   void onWindowMoved() => WindowGeometryStore.scheduleSave();
 
+  bool _linuxClosing = false;
+
   @override
   Future<void> onWindowClose() async {
+    if (Platform.isLinux) {
+      if (_linuxClosing) return;
+      _linuxClosing = true;
+      // Also finish if a plugin stalls or throws during close.
+      Timer(const Duration(seconds: 2), () => exit(0));
+    }
     // Stop the gamepad reader isolates first; one blocked in read(2) would
     // otherwise keep the Dart VM's shutdown waiting forever.
     GamepadGlitch.instance?.dispose(); // GLITCH

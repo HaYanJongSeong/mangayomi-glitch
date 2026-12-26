@@ -35,13 +35,25 @@ sed -e 's|^Exec=.*|Exec=mangayomi-glitch|' -e 's|^Name=.*|Name=Mangayomi Glitch|
 # host's im-wayland.so (Wayland text-input) and im-xim.so (X11/XWayland) and
 # let AppRun point GTK_IM_MODULE_FILE at them.
 immodule_dir="$app/usr/lib/gtk-3.0/3.0.0/immodules"
-for module in im-wayland.so im-xim.so; do
+for module in im-wayland.so im-xim.so im-fcitx5.so; do
   immodule=$(find /usr/lib /usr/lib64 -path "*/gtk-3.0/3.0.0/immodules/$module" 2>/dev/null | head -n 1 || true)
   if [ -n "$immodule" ]; then
     mkdir -p "$immodule_dir"
     cp -L "$immodule" "$immodule_dir/$module"
   fi
 done
+if [ -n "${GLITCH_FCITX_ROOT:-}" ]; then
+  mkdir -p "$immodule_dir"
+  cp -L "$GLITCH_FCITX_ROOT/gtk-3.0/3.0.0/immodules/im-fcitx5.so" "$immodule_dir/"
+  cp -L "$GLITCH_FCITX_ROOT/libFcitx5GClient.so.2" "$app/usr/lib/"
+fi
+if [ -n "${GLITCH_VK_ENGINE:-}" ]; then
+  mkdir -p "$app/usr/lib/glitch-vulkan"
+  cp -L "$GLITCH_VK_ENGINE" "$app/usr/lib/glitch-vulkan/libflutter_linux_gtk.so"
+  cp tool/mako_engine_env.sh "$app/usr/lib/glitch-vulkan/env.sh"
+  # MAKO owns output pacing; do not bundle the legacy spacing layer.
+  cp tool/mako_hud_run.sh "$app/usr/lib/glitch-vulkan/hud.sh"
+fi
 cat > "$app/AppRun" <<'EOF'
 #!/bin/sh
 SELF=$(readlink -f "$0")
@@ -52,6 +64,9 @@ for fallback in "${HERE}"/usr/fallback/*; do
   /sbin/ldconfig -p 2> /dev/null | grep -q "${fallback##*/}" || LD_LIBRARY_PATH="${LD_LIBRARY_PATH}:${fallback}"
 done
 export LD_LIBRARY_PATH
+if [ -r "$HERE/usr/lib/glitch-vulkan/env.sh" ]; then
+  . "$HERE/usr/lib/glitch-vulkan/env.sh"
+fi
 IMMODULES="${HERE}/usr/lib/gtk-3.0/3.0.0/immodules"
 if [ -f "${IMMODULES}/im-wayland.so" ] || [ -f "${IMMODULES}/im-xim.so" ]; then
   IMMODULES_CACHE="${XDG_RUNTIME_DIR:-/tmp}/mangayomi-immodules.cache"
@@ -85,6 +100,15 @@ if [ "${backend:-}" = "x11" ] || { [ -z "${backend:-}" ] && [ -z "${WAYLAND_DISP
 elif [ -n "${WAYLAND_DISPLAY:-}" ] && [ -z "${GTK_IM_MODULE:-}" ]; then
   GTK_IM_MODULE=wayland
   export GTK_IM_MODULE
+fi
+if [ -r "$IMMODULES/im-fcitx5.so" ] && [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+  cache="$XDG_RUNTIME_DIR/glitch-fcitx5-${HERE##*/}.cache"
+  if (umask 077; printf '%s\n%s\n\n' "\"$IMMODULES/im-fcitx5.so\"" '"fcitx5" "Fcitx 5" "fcitx5-gtk" "/usr/share/locale" "ko:zh:ja"' > "$cache.$$") && mv -f "$cache.$$" "$cache"; then
+    export GTK_IM_MODULE_FILE="$cache" GTK_IM_MODULE=fcitx5 XMODIFIERS=@im=fcitx
+  fi
+fi
+if [ "${MANGAYOMI_MAKO_ENGINE:-0}" = 1 ] && [ -r "$HERE/usr/lib/glitch-vulkan/hud.sh" ]; then
+  exec /usr/bin/bash "$HERE/usr/lib/glitch-vulkan/hud.sh" "$HERE/usr/bin/mangayomi-glitch" "$@"
 fi
 exec "${HERE}/usr/bin/mangayomi-glitch" "$@"
 EOF
